@@ -358,7 +358,7 @@ class DysonProductErrorSensor(DysonEntity, BinarySensorEntity):  # type: ignore[
         """Initialize the product error sensor."""
         super().__init__(coordinator)
         self._attr_unique_id = f"{coordinator.serial_number}_product_error"
-        # The repair issue is the main signal; this sensor is for automations
+        # This sensor is a diagnostic sensor that also exposes fault keys that do not raise a repair, useful for monitoring device health and automations.
         self._attr_entity_registry_enabled_default = False
         self._attr_translation_key = "product_error"
         self._attr_device_class = BinarySensorDeviceClass.PROBLEM
