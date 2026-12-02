@@ -60,6 +60,7 @@ from .const import (
     DISCOVERY_STICKER,
     DOMAIN,
     EVENT_DEVICE_FAULT,
+    FAULT_TRANSLATIONS,
     HOST_SOURCE_CLOUD_API,
     HOST_SOURCE_CONFIGURED,
     HOST_SOURCE_DHCP,
@@ -2231,12 +2232,10 @@ class DysonDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     @callback
     def _async_update_product_error_issue(self) -> None:
-        """Raise a repair issue while a self-check in CURRENT-FAULTS fails.
+        """Raise a repair issue while a mapped self-check fails.
 
-        Most of these faults need someone at the device, so they belong in
-        Repairs rather than only in a sensor (#553). The issue lists the
-        failing keys and clears itself once every check passes again, for
-        example after the device was unplugged for a minute.
+        Unknown fault keys remain visible in the product error sensor but
+        do not raise a repair until their meaning is known.
         """
         device = self.device
         if device is None or DEVICE_CATEGORY_EC not in self.device_category:
@@ -2245,7 +2244,10 @@ class DysonDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if errors is None:
             # No CURRENT-FAULTS message yet; keep whatever was raised before
             return
-        if not errors:
+        known_errors = {
+            key: value for key, value in errors.items() if key in FAULT_TRANSLATIONS
+        }
+        if not known_errors:
             ir.async_delete_issue(self.hass, DOMAIN, self._product_error_issue_id)
             return
         ir.async_create_issue(
@@ -2257,7 +2259,9 @@ class DysonDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             translation_key="product_error",
             translation_placeholders={
                 "device_name": self.config_entry.title,
-                "errors": ", ".join(f"{key}: {value}" for key, value in errors.items()),
+                "errors": ", ".join(
+                    f"{key}: {value}" for key, value in known_errors.items()
+                ),
             },
         )
 
