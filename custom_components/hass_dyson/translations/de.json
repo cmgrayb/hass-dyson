@@ -237,7 +237,12 @@
         "name": "WiFi-Signal"
       },
       "connection_status": {
-        "name": "Verbindungsstatus"
+        "name": "Verbindungsstatus",
+        "state": {
+          "local": "Lokal",
+          "cloud": "Cloud",
+          "disconnected": "Getrennt"
+        }
       },
       "ip_address": {
         "name": "Geräteadresse"
@@ -273,7 +278,15 @@
         "name": "Luftqualitätsindex"
       },
       "aqi_category": {
-        "name": "Luftqualitätskategorie"
+        "name": "Luftqualitätskategorie",
+        "state": {
+          "good": "Gut",
+          "fair": "Mäßig",
+          "poor": "Schlecht",
+          "very_poor": "Sehr schlecht",
+          "extremely_poor": "Extrem schlecht",
+          "severe": "Gefährlich"
+        }
       },
       "dominant_pollutant": {
         "name": "Dominierender Schadstoff"
@@ -445,11 +458,23 @@
       "fan_control_mode": {
         "name": "Lüfter-Steuerungsmodus"
       },
+      "oscillation": {
+        "state": {
+          "off": "Aus"
+        }
+      },
       "oscillation_mode": {
-        "name": "Oszillation"
+        "name": "Oszillation",
+        "state": {
+          "breeze": "Brise",
+          "custom": "Benutzerdefiniert"
+        }
       },
       "tilt_oscillation_mode": {
-        "name": "Neigung"
+        "name": "Neigung",
+        "state": {
+          "breeze": "Brise"
+        }
       },
       "heating_mode": {
         "name": "Heizmodus"

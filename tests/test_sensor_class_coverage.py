@@ -701,6 +701,44 @@ class TestConnectionStatusSensorErrorHandling:
         # Should handle gracefully
 
 
+class TestConnectionStatusSensorStates:
+    """The connection status is an enum sensor with translatable state keys."""
+
+    @pytest.mark.parametrize(
+        ("status", "expected"),
+        [
+            ("Local", "local"),
+            ("Cloud", "cloud"),
+            ("Disconnected", "disconnected"),
+            ("Unexpected", None),
+        ],
+    )
+    def test_native_value_maps_to_state_key(self, status, expected):
+        """Device status strings map to the translated state keys."""
+        from homeassistant.components.sensor import SensorDeviceClass
+
+        coordinator = Mock()
+        coordinator.serial_number = "TEST-CONN-004"
+        coordinator.device = Mock()
+        coordinator.device.connection_status = status
+
+        sensor = DysonConnectionStatusSensor(coordinator)
+
+        assert sensor._attr_device_class == SensorDeviceClass.ENUM
+        assert sensor._attr_options == ["local", "cloud", "disconnected"]
+        assert sensor.native_value == expected
+
+    def test_native_value_without_device(self):
+        """Without a device the sensor reports disconnected."""
+        coordinator = Mock()
+        coordinator.serial_number = "TEST-CONN-005"
+        coordinator.device = None
+
+        sensor = DysonConnectionStatusSensor(coordinator)
+
+        assert sensor.native_value == "disconnected"
+
+
 class TestIpAddressSensorErrorHandling:
     """Test error handling and basic behavior of DysonIpAddressSensor."""
 

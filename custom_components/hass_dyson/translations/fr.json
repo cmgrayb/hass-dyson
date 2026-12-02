@@ -237,7 +237,12 @@
         "name": "Signal WiFi"
       },
       "connection_status": {
-        "name": "État de connexion"
+        "name": "État de connexion",
+        "state": {
+          "local": "Local",
+          "cloud": "Cloud",
+          "disconnected": "Déconnecté"
+        }
       },
       "ip_address": {
         "name": "Adresse de l’appareil"
@@ -273,7 +278,15 @@
         "name": "Indice de qualité de l'air"
       },
       "aqi_category": {
-        "name": "Catégorie de qualité de l'air"
+        "name": "Catégorie de qualité de l'air",
+        "state": {
+          "good": "Bonne",
+          "fair": "Moyenne",
+          "poor": "Mauvaise",
+          "very_poor": "Très mauvaise",
+          "extremely_poor": "Extrêmement mauvaise",
+          "severe": "Dangereuse"
+        }
       },
       "dominant_pollutant": {
         "name": "Polluant dominant"
@@ -445,11 +458,23 @@
       "fan_control_mode": {
         "name": "Mode de contrôle du ventilateur"
       },
+      "oscillation": {
+        "state": {
+          "off": "Désactivé"
+        }
+      },
       "oscillation_mode": {
-        "name": "Oscillation"
+        "name": "Oscillation",
+        "state": {
+          "breeze": "Brise",
+          "custom": "Personnalisé"
+        }
       },
       "tilt_oscillation_mode": {
-        "name": "Inclinaison"
+        "name": "Inclinaison",
+        "state": {
+          "breeze": "Brise"
+        }
       },
       "heating_mode": {
         "name": "Mode de chauffage"
