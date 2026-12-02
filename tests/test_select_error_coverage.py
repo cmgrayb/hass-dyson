@@ -137,7 +137,7 @@ class TestOscillationModeSelectErrorHandling:
         select._attr_current_option = "90°"
 
         with patch.object(select, "async_write_ha_state"):
-            await select.async_select_option("Custom")
+            await select.async_select_option("custom")
 
     def test_calculate_sweep_midpoint_value_error(self):
         """Test _calculate_sweep_midpoint returns 175 when osal/osau cannot be parsed."""
@@ -181,7 +181,7 @@ class TestOscillationModeSelectErrorHandling:
         select = DysonOscillationModeSelect(coordinator)
 
         mode = select._detect_mode_from_angles()
-        assert mode == "Custom"
+        assert mode == "custom"
 
     def test_detect_mode_from_angles_type_error(self):
         """Test _detect_mode_from_angles with non-matching angles."""
@@ -196,9 +196,9 @@ class TestOscillationModeSelectErrorHandling:
 
         select = DysonOscillationModeSelect(coordinator)
 
-        # Span of 100 doesn't match any preset (45°, 90°, 180°, 350°), returns "Custom"
+        # Span of 100 doesn't match any preset (45°, 90°, 180°, 350°), returns "custom"
         mode = select._detect_mode_from_angles()
-        assert mode == "Custom"
+        assert mode == "custom"
 
     def test_extra_state_attributes_value_error(self):
         """Test extra_state_attributes with ValueError in angle parsing."""
@@ -273,7 +273,7 @@ class TestOscillationModeDay0SelectErrorHandling:
         select = DysonOscillationModeDay0Select(coordinator)
 
         with patch.object(select, "async_write_ha_state"):
-            await select.async_select_option("Off")
+            await select.async_select_option("off")
 
     @pytest.mark.asyncio
     async def test_async_select_option_value_error(self):
@@ -304,7 +304,7 @@ class TestOscillationModeDay0SelectErrorHandling:
         select = DysonOscillationModeDay0Select(coordinator)
 
         with patch.object(select, "async_write_ha_state"):
-            await select.async_select_option("Custom")
+            await select.async_select_option("custom")
 
     def test_extra_state_attributes_value_error(self):
         """Test extra_state_attributes with ValueError in Day0 parsing."""
