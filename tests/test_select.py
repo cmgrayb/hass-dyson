@@ -163,7 +163,7 @@ class TestDysonOscillationModeSelect:
         assert entity._attr_unique_id == "NK6-EU-MHA0000A_oscillation_mode"
         assert entity._attr_translation_key == "oscillation_mode"
         assert entity._attr_icon == "mdi:rotate-3d-variant"
-        assert entity._attr_options == ["45°", "90°", "180°", "350°", "Custom"]
+        assert entity._attr_options == ["45°", "90°", "180°", "350°", "custom"]
         assert entity._saved_sweep_midpoint is None
         assert entity._last_known_mode is None
 
@@ -227,7 +227,7 @@ class TestDysonOscillationModeSelect:
         entity = DysonOscillationModeSelect(mock_coordinator)
         mode = entity._detect_mode_from_angles()
 
-        assert mode == "Custom"
+        assert mode == "custom"
 
     # ------------------------------------------------------------------
     # Detection via ancp (Angle Current Preset)
@@ -296,7 +296,7 @@ class TestDysonOscillationModeSelect:
             }.get(key, default)
         )
         entity = DysonOscillationModeSelect(mock_coordinator)
-        assert entity._detect_mode_from_angles() == "Custom"
+        assert entity._detect_mode_from_angles() == "custom"
 
     def test_detect_mode_ancp_preset_honored_regardless_of_oson(self, mock_coordinator):
         """Test that ancp preset is returned even when oson=OFF.
@@ -400,7 +400,7 @@ class TestDysonOscillationModeSelect:
         entity = DysonOscillationModeSelect(mock_coordinator)
         mode = entity._detect_mode_from_angles()
 
-        assert mode == "Custom"
+        assert mode == "custom"
 
     def test_detect_mode_no_device(self, mock_coordinator):
         """Test detecting mode with no device returns safe fallback."""
@@ -409,7 +409,7 @@ class TestDysonOscillationModeSelect:
         entity = DysonOscillationModeSelect(mock_coordinator)
         mode = entity._detect_mode_from_angles()
 
-        assert mode == "Custom"
+        assert mode == "custom"
 
     def test_should_save_midpoint_on_state_change_to_350(self, mock_coordinator):
         """Test midpoint saving when an external change enters 350° mode."""
@@ -449,8 +449,8 @@ class TestDysonOscillationModeSelect:
         """Test that Breeze option is absent on non-humidifier devices."""
         mock_coordinator.device_capabilities = ["AdvanceOscillationDay1"]
         entity = DysonOscillationModeSelect(mock_coordinator)
-        assert "Breeze" not in entity._attr_options
-        assert entity._attr_options == ["45°", "90°", "180°", "350°", "Custom"]
+        assert "breeze" not in entity._attr_options
+        assert entity._attr_options == ["45°", "90°", "180°", "350°", "custom"]
 
     def test_initialization_with_humidifier_includes_breeze(self, mock_coordinator):
         """Test that Breeze option is present when device has Humidifier capability."""
@@ -459,14 +459,14 @@ class TestDysonOscillationModeSelect:
             "Humidifier",
         ]
         entity = DysonOscillationModeSelect(mock_coordinator)
-        assert "Breeze" in entity._attr_options
+        assert "breeze" in entity._attr_options
         assert entity._attr_options == [
             "45°",
             "90°",
             "180°",
             "350°",
-            "Breeze",
-            "Custom",
+            "breeze",
+            "custom",
         ]
 
     def test_detect_mode_breeze_via_ancp(self, mock_coordinator):
@@ -487,7 +487,7 @@ class TestDysonOscillationModeSelect:
         entity = DysonOscillationModeSelect(mock_coordinator)
         mode = entity._detect_mode_from_angles()
 
-        assert mode == "Breeze"
+        assert mode == "breeze"
 
     def test_detect_mode_breeze_oson_off_still_shows_breeze(self, mock_coordinator):
         """Test that ancp=BRZE with oson=OFF still returns Breeze.
@@ -511,7 +511,7 @@ class TestDysonOscillationModeSelect:
         entity = DysonOscillationModeSelect(mock_coordinator)
         mode = entity._detect_mode_from_angles()
 
-        assert mode == "Breeze"
+        assert mode == "breeze"
 
     def test_detect_mode_breeze_ancp_falls_back_on_non_humidifier(
         self, mock_coordinator
@@ -530,8 +530,8 @@ class TestDysonOscillationModeSelect:
         entity = DysonOscillationModeSelect(mock_coordinator)
         mode = entity._detect_mode_from_angles()
 
-        # "Breeze" is not in options for this device, so falls through to Custom
-        assert mode == "Custom"
+        # "breeze" is not in options for this device, so falls through to custom
+        assert mode == "custom"
 
     @pytest.mark.asyncio
     async def test_async_select_option_breeze(self, mock_coordinator):
@@ -543,7 +543,7 @@ class TestDysonOscillationModeSelect:
         mock_coordinator.device.set_oscillation_breeze = AsyncMock()
 
         entity = DysonOscillationModeSelect(mock_coordinator)
-        await entity.async_select_option("Breeze")
+        await entity.async_select_option("breeze")
 
         mock_coordinator.device.set_oscillation_breeze.assert_called_once()
 
@@ -558,7 +558,7 @@ class TestDysonOscillationModeSelect:
 
         entity = DysonOscillationModeSelect(mock_coordinator)
         # Should not raise
-        await entity.async_select_option("Breeze")
+        await entity.async_select_option("breeze")
 
 
 class TestDysonHeatingModeSelect:
@@ -942,7 +942,7 @@ class TestDysonOscillationModeSelectCoverage:
         )
 
         select = DysonOscillationModeSelect(mock_coordinator)
-        await select.async_select_option("Custom")
+        await select.async_select_option("custom")
 
         mock_coordinator.device.set_oscillation_angles.assert_called_once_with(100, 260)
 
@@ -1328,7 +1328,7 @@ class TestDysonOscillationModeDay0Select:
         assert select._attr_unique_id == "NK6-EU-MHA0000A_oscillation_mode"
         assert select._attr_translation_key == "oscillation"
         assert select._attr_icon == "mdi:rotate-3d-variant"
-        assert select._attr_options == ["Off", "15°", "40°", "70°"]
+        assert select._attr_options == ["off", "15°", "40°", "70°"]
         assert select._center_angle == 177
 
     def test_detect_mode_70_degrees(self, mock_coordinator):
@@ -1522,7 +1522,7 @@ class TestDysonOscillationModeDay0Select:
 
         entity = DysonOscillationModeDay0Select(mock_coordinator)
 
-        await entity.async_select_option("Off")
+        await entity.async_select_option("off")
 
         # Should turn off oscillation
         mock_coordinator.device.set_oscillation.assert_called_once_with(False)

@@ -308,8 +308,8 @@ Monitor device connectivity for troubleshooting network and cloud service issues
 #### Technical Specifications
 
 1. Entity ID: `sensor.{device_name}_connection_status`
-2. Unit: None (text status)
-3. Device Class: None
+2. Unit: None
+3. Device Class: Enum
 4. State Class: None
 5. Icon: mdi:connection
 6. Entity Category: Diagnostic
@@ -318,9 +318,10 @@ Monitor device connectivity for troubleshooting network and cloud service issues
 
 #### Status Values
 
-Reports current connectivity state:
-- "Connected": Device is online and communicating with cloud services
-- "Disconnected": Device is offline or cannot reach cloud services
+Reports current connectivity state (state value, English display name):
+- `local` (Local): Device is connected over the local network
+- `cloud` (Cloud): Device is connected through the Dyson cloud
+- `disconnected` (Disconnected): Device is offline or cannot be reached
 
 #### Troubleshooting
 
