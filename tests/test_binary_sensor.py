@@ -275,7 +275,15 @@ class TestDysonFaultSensor:
         assert sensor._fault_code == fault_code
         assert sensor._fault_info == fault_info
         assert sensor._attr_unique_id.endswith(f"_fault_{fault_code}")
-        assert "Fault Filter" in sensor._attr_name
+        assert sensor._attr_translation_key == "fault_fltr"
+        assert getattr(sensor, "_attr_name", None) is None
+
+    def test_fault_sensor_unknown_code_keeps_fallback_name(self, pure_mock_coordinator):
+        """Codes without a translated name keep the English fallback name."""
+        sensor = DysonFaultSensor(pure_mock_coordinator, "cldu", {"FAIL": "x"})
+
+        assert sensor._attr_name == "Fault CLDU"
+        assert getattr(sensor, "_attr_translation_key", None) is None
 
     def test_fault_sensor_is_on_true(self, pure_mock_coordinator):
         """Test fault sensor reports True when fault is present."""
@@ -810,7 +818,7 @@ class TestDysonRobotFaultSensor:
     def test_init(self, pure_mock_coordinator):
         sensor = self._sensor(pure_mock_coordinator)
         assert sensor._attr_unique_id.endswith("_robot_fault_lift")
-        assert sensor._attr_name == "Fault Lift"
+        assert sensor._attr_translation_key == "robot_fault_lift"
         from homeassistant.components.binary_sensor import BinarySensorDeviceClass
 
         assert sensor._attr_device_class == BinarySensorDeviceClass.PROBLEM
@@ -1330,3 +1338,48 @@ class TestDysonOscillationActiveSensor:
         entities = mock_add_entities.call_args[0][0]
         found = [e for e in entities if isinstance(e, DysonOscillationActiveSensor)]
         assert len(found) == (1 if reported else 0)
+
+
+@pytest.mark.parametrize("lang", ["en", "de", "fr"])
+def test_fault_sensor_names_are_translated(lang: str) -> None:
+    """Every translated fault sensor has a name in each translation file."""
+    import json
+    from pathlib import Path
+
+    from custom_components.hass_dyson.binary_sensor import FAULT_FRIENDLY_NAMES
+    from custom_components.hass_dyson.const import ROBOT_FAULT_SUBSYSTEMS
+
+    path = (
+        Path(__file__).parent.parent
+        / f"custom_components/hass_dyson/translations/{lang}.json"
+    )
+    binary_sensors = json.loads(path.read_text(encoding="utf-8"))["entity"][
+        "binary_sensor"
+    ]
+    keys = [f"fault_{code}" for code in FAULT_FRIENDLY_NAMES] + [
+        f"robot_fault_{subsystem.lower()}" for subsystem in ROBOT_FAULT_SUBSYSTEMS
+    ]
+    for key in keys:
+        assert binary_sensors[key]["name"], (lang, key)
+
+
+def test_fault_sensor_english_names_unchanged() -> None:
+    """English names match the names the sensors had before translation."""
+    import json
+    from pathlib import Path
+
+    from custom_components.hass_dyson.binary_sensor import FAULT_FRIENDLY_NAMES
+    from custom_components.hass_dyson.const import ROBOT_FAULT_SUBSYSTEMS
+
+    path = (
+        Path(__file__).parent.parent
+        / "custom_components/hass_dyson/translations/en.json"
+    )
+    binary_sensors = json.loads(path.read_text(encoding="utf-8"))["entity"][
+        "binary_sensor"
+    ]
+    for code, name in FAULT_FRIENDLY_NAMES.items():
+        assert binary_sensors[f"fault_{code}"]["name"] == f"Fault {name}"
+    for subsystem, (friendly, _icon) in ROBOT_FAULT_SUBSYSTEMS.items():
+        key = f"robot_fault_{subsystem.lower()}"
+        assert binary_sensors[key]["name"] == f"Fault {friendly}"

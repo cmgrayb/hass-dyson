@@ -610,6 +610,69 @@
       },
       "ble_vacuum_dust_illumination_auto": {
         "name": "Dust Illumination Auto Available"
+      },
+      "fault_aqs": {
+        "name": "Fault Air Quality Sensor"
+      },
+      "fault_fltr": {
+        "name": "Fault Filter"
+      },
+      "fault_hflr": {
+        "name": "Fault HEPA Filter"
+      },
+      "fault_cflr": {
+        "name": "Fault Carbon Filter"
+      },
+      "fault_mflr": {
+        "name": "Fault Motor"
+      },
+      "fault_temp": {
+        "name": "Fault Temperature Sensor"
+      },
+      "fault_humi": {
+        "name": "Fault Humidity Sensor"
+      },
+      "fault_pwr": {
+        "name": "Fault Power Supply"
+      },
+      "fault_wifi": {
+        "name": "Fault WiFi Connection"
+      },
+      "fault_sys": {
+        "name": "Fault System"
+      },
+      "fault_brsh": {
+        "name": "Fault Brush"
+      },
+      "fault_bin": {
+        "name": "Fault Dustbin"
+      },
+      "fault_tnke": {
+        "name": "Fault Water Level"
+      },
+      "fault_tnkp": {
+        "name": "Fault Water Tank Status"
+      },
+      "robot_fault_airways": {
+        "name": "Fault Airways"
+      },
+      "robot_fault_battery": {
+        "name": "Fault Battery"
+      },
+      "robot_fault_brush_bar_and_traction": {
+        "name": "Fault Brush Bar & Traction"
+      },
+      "robot_fault_charge_station": {
+        "name": "Fault Charge Station"
+      },
+      "robot_fault_lift": {
+        "name": "Fault Lift"
+      },
+      "robot_fault_lost": {
+        "name": "Fault Lost"
+      },
+      "robot_fault_optics": {
+        "name": "Fault Optics"
       }
     },
     "update": {
