@@ -411,7 +411,7 @@ class TestFindFollowAncpSmrt:
             "osau": "0180",
         }
         entity = self._make_osc(mock_coordinator, state)
-        assert entity._detect_mode_from_angles() == "Custom"
+        assert entity._detect_mode_from_angles() == "custom"
 
     def test_oscillation_select_does_not_crash_when_ancp_smrt(self, mock_coordinator):
         """Oscillation select does not raise for ancp=SMRT."""
@@ -423,4 +423,4 @@ class TestFindFollowAncpSmrt:
             "osau": "0240",
         }
         entity = self._make_osc(mock_coordinator, state)
-        assert entity._detect_mode_from_angles() == "Custom"
+        assert entity._detect_mode_from_angles() == "custom"

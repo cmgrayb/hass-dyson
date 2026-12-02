@@ -187,7 +187,7 @@ class TestDysonTiltOscillationModeSelectInit:
 
     def test_options(self, tilt_coordinator):
         entity = DysonTiltOscillationModeSelect(tilt_coordinator)
-        assert entity._attr_options == ["0°", "25°", "50°", "Breeze"]
+        assert entity._attr_options == ["0°", "25°", "50°", "breeze"]
 
     def test_icon(self, tilt_coordinator):
         entity = DysonTiltOscillationModeSelect(tilt_coordinator)
@@ -223,13 +223,13 @@ class TestDetectTiltMode:
     def test_breeze_when_oton_on(self, tilt_coordinator):
         tilt_coordinator.data = {"product-state": {"oton": "ON", "otal": "0359"}}
         entity = self._make_entity(tilt_coordinator)
-        assert entity._detect_tilt_mode() == "Breeze"
+        assert entity._detect_tilt_mode() == "breeze"
 
     def test_oton_on_overrides_otal(self, tilt_coordinator):
         """When oton=ON the mode is always Breeze regardless of otal."""
         tilt_coordinator.data = {"product-state": {"oton": "ON", "otal": "0000"}}
         entity = self._make_entity(tilt_coordinator)
-        assert entity._detect_tilt_mode() == "Breeze"
+        assert entity._detect_tilt_mode() == "breeze"
 
     def test_unknown_otal_returns_zero_degrees(self, tilt_coordinator):
         tilt_coordinator.data = {"product-state": {"oton": "OFF", "otal": "0099"}}
@@ -281,7 +281,7 @@ class TestHandleCoordinatorUpdate:
         entity = DysonTiltOscillationModeSelect(tilt_coordinator)
         with patch.object(DysonEntity, "_handle_coordinator_update"):
             entity._handle_coordinator_update()
-        assert entity._attr_current_option == "Breeze"
+        assert entity._attr_current_option == "breeze"
 
 
 # ---------------------------------------------------------------------------
@@ -331,10 +331,10 @@ class TestAsyncSelectOption:
         entity = DysonTiltOscillationModeSelect(tilt_coordinator)
         entity.async_write_ha_state = MagicMock()
 
-        await entity.async_select_option("Breeze")
+        await entity.async_select_option("breeze")
 
         tilt_coordinator.device.set_tilt_oscillation.assert_awaited_once_with("Breeze")
-        assert entity._attr_current_option == "Breeze"
+        assert entity._attr_current_option == "breeze"
 
     @pytest.mark.asyncio
     async def test_no_device_does_nothing(self, tilt_coordinator):
@@ -525,7 +525,7 @@ class TestTiltOscillationExtraStateAttributes:
 
         attrs = entity.extra_state_attributes
 
-        assert attrs["tilt_mode"] == "Breeze"
+        assert attrs["tilt_mode"] == "breeze"
         assert attrs["tilt_oscillation_on"] is True
         assert attrs["tilt_angle_lower"] == 359
         assert attrs["tilt_angle_upper"] == 359

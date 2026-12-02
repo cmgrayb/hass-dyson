@@ -10,6 +10,7 @@ Tests for the Air Quality Index (AQI) sensors including:
 from unittest.mock import MagicMock, patch
 
 import pytest
+from homeassistant.components.sensor import SensorDeviceClass
 
 from custom_components.hass_dyson.const import (
     AQI_CATEGORY_EXTREMELY_POOR,
@@ -331,6 +332,15 @@ class TestDysonAQICategorySensor:
         )
         assert sensor._attr_translation_key == "aqi_category"
         assert sensor._attr_icon == "mdi:air-filter"
+        assert sensor._attr_device_class == SensorDeviceClass.ENUM
+        assert sensor._attr_options == [
+            "good",
+            "fair",
+            "poor",
+            "very_poor",
+            "extremely_poor",
+            "severe",
+        ]
 
     @patch("custom_components.hass_dyson.entity.DysonEntity._handle_coordinator_update")
     def test_handle_coordinator_update_good_category(
@@ -347,7 +357,7 @@ class TestDysonAQICategorySensor:
 
         sensor._handle_coordinator_update()
 
-        assert sensor.native_value == AQI_CATEGORY_GOOD
+        assert sensor.native_value == "good"
         assert "aqi" in sensor.extra_state_attributes
         assert "dominant_pollutants" in sensor.extra_state_attributes
 
@@ -366,7 +376,7 @@ class TestDysonAQICategorySensor:
 
         sensor._handle_coordinator_update()
 
-        assert sensor.native_value == AQI_CATEGORY_FAIR
+        assert sensor.native_value == "fair"
 
     @patch("custom_components.hass_dyson.entity.DysonEntity._handle_coordinator_update")
     def test_handle_coordinator_update_poor_category(
@@ -383,7 +393,7 @@ class TestDysonAQICategorySensor:
 
         sensor._handle_coordinator_update()
 
-        assert sensor.native_value == AQI_CATEGORY_POOR
+        assert sensor.native_value == "poor"
 
     @patch("custom_components.hass_dyson.entity.DysonEntity._handle_coordinator_update")
     def test_handle_coordinator_update_severe_category(
@@ -400,7 +410,7 @@ class TestDysonAQICategorySensor:
 
         sensor._handle_coordinator_update()
 
-        assert sensor.native_value == AQI_CATEGORY_SEVERE
+        assert sensor.native_value == "severe"
 
     @patch("custom_components.hass_dyson.entity.DysonEntity._handle_coordinator_update")
     def test_handle_coordinator_update_no_data(

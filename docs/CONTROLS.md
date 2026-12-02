@@ -93,7 +93,7 @@ Devices with advanced oscillation capability provide additional precise controls
 #### Oscillation Mode Select
 
 1. Entity ID: `select.{device_name}_oscillation_mode`
-2. Options: 45°, 90°, 180°, 350°, Custom
+2. Options: 45°, 90°, 180°, 350°, Custom (option value `custom`); devices with the Humidifier capability also offer Breeze (`breeze`)
 3. Purpose: Quick selection of common oscillation patterns
 
 #### Angle Range Controls
@@ -120,7 +120,7 @@ Devices with the AdvanceOscillationDay0 capability provide a simplified oscillat
 #### Oscillation Mode Select
 
 1. Entity ID: `select.{device_name}_oscillation_mode_day0`
-2. Options: 15°, 40°, 70°
+2. Options: Off (option value `off`), 15°, 40°, 70°
 3. Purpose: Quick selection of common oscillation patterns with fixed 177° center
 
 #### Angle Range Controls
