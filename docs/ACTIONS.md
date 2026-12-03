@@ -215,11 +215,17 @@ Parameters:
 5. Enabled: whether the schedule is switched on. New schedules default to on.
 6. Room Modes: optional per-room settings for this schedule, in the same form as the Set Room Cleaning Modes Action. Rooms not listed use the robot's current settings.
 
-When changing an existing schedule only the fields given are changed. The action returns the schedule (`schedule_id`, `enabled`, `days`, `time`, `repeat`, `rooms`).
+Changing days, time, or enabled state preserves the schedule's room preferences. Supplying Room Modes rebuilds those preferences from the robot's current settings, including its current room selection. New schedules also inherit the robot's current room selection; this action cannot select rooms explicitly.
 
-Each schedule also gets a switch entity to turn it on or off, the robot's Schedules sensor lists every schedule, and the Schedule calendar shows the enabled ones.
+The action returns the schedule (`schedule_id`, `enabled`, `days`, `time`, `repeat`, `rooms`, `room_ids`, `room_selection_complete`). `rooms` and `room_ids` contain selected room names and their corresponding integer IDs in payload order; that order is not a verified cleaning order. `room_selection_complete` is false when the room selection cannot be fully interpreted, so the lists may be partial or empty. An empty list with `room_selection_complete: true` means no rooms are selected.
+
+Each schedule also gets a switch entity to turn it on or off, the robot's Schedules sensor lists every schedule, and the Schedule calendar shows the enabled ones. The sensor and switch expose the same selection fields as the action response. The calendar displays selected names and indicates when the list is incomplete or unknown.
+
+The same selection interpretation is used for RB05 and RB07; selection-specific capture evidence is currently from RB05.
 
 Home Assistant keeps its own copy of the schedules: the robot only reports a summary (count and checksum). Schedules created or changed in MyDyson while Home Assistant is connected are picked up automatically. If one was changed while Home Assistant was not running, a repair issue appears and the Schedules sensor's `in_sync` attribute turns false; switching that schedule off and on again in MyDyson resyncs it.
+
+Room-selection completeness describes the stored order's format; it does not mean that Home Assistant's copy is in sync with the robot.
 
 ### Purpose
 
