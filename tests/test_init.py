@@ -16,6 +16,7 @@ from custom_components.hass_dyson import (
     _create_device_entry,
     _create_discovery_flow,
     _get_platforms_for_device,
+    _process_account_devices,
     _setup_ble_device_entry,
     async_setup,
     async_setup_entry,
@@ -273,6 +274,28 @@ class TestInitModule:
                 result = await async_setup_entry(mock_hass, mock_config_entry)
 
                 assert result is True
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("auto_add", [True, False])
+    async def test_stored_non_connected_devices_are_not_processed(
+        self, mock_hass, mock_config_entry, auto_add
+    ):
+        """Stored non-connected devices cannot start an auto-add or discovery flow."""
+        devices = [
+            {"serial_number": "NONCONNECTED", "connection_category": "nonConnected"},
+            {"serial_number": "BLE", "connection_category": "lecOnly"},
+        ]
+        mock_hass.config_entries.async_entries.return_value = []
+        with patch(
+            "custom_components.hass_dyson._handle_new_device", new_callable=AsyncMock
+        ) as handle:
+            await _process_account_devices(
+                mock_hass, mock_config_entry, devices, auto_add
+            )
+
+        handle.assert_awaited_once_with(
+            mock_hass, mock_config_entry, devices[1], auto_add
+        )
 
     @pytest.mark.asyncio
     async def test_async_setup_entry_coordinator_failure(
