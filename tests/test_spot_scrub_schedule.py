@@ -232,9 +232,78 @@ def test_describe_order():
         "days": ["sun"],
         "time": "10:00",
         "repeat": True,
-        "rooms": ["Room A", "Room B"],
+        "rooms": ["Room A"],
+        "room_ids": [1],
+        "room_selection_complete": True,
     }
-    assert ss.room_names({"room_preference": None}) == []
+
+
+@pytest.mark.parametrize("enable", [0, 1])
+def test_describe_capture_shaped_room_selection(enable):
+    order = app_order(enable=enable)
+    order["room_preference"] = [
+        [13, "Room 2", 0, 1, 0, 0, 0, 0, 1, 0, 1, 0],
+        [11, '{"type":"hallway","name":"Room 4"}', 0, 0, 0, 0, 0, 0, 1, 0, 2],
+        [12, "Room 1", 0, 0, 1, 1, 0, 0, 0, 0, 3, 0],
+    ]
+    original = copy.deepcopy(order)
+    result = ss.describe_order(order)
+    assert result["rooms"] == ["Room 2", "Room 4"]
+    assert result["room_ids"] == [13, 11]
+    assert result["room_selection_complete"] is True
+    assert order == original
+
+
+@pytest.mark.parametrize(
+    "invalid_row",
+    [
+        None,
+        [2, "short"],
+        [2, "Room B", 0, 0, 0, 0, 0, 0, 2, 0, 2],
+        [2, "Room B", 0, 0, 0, 0, 0, 0, True, 0, 2],
+        ["2", "Room B", 0, 0, 0, 0, 0, 0, 1, 0, 2],
+        [2, None, 0, 0, 0, 0, 0, 0, 1, 0, 2],
+        [2, "", 0, 0, 0, 0, 0, 0, 1, 0, 2],
+        [2, '{"name":', 0, 0, 0, 0, 0, 0, 1, 0, 2],
+        [2, '{"name":42}', 0, 0, 0, 0, 0, 0, 1, 0, 2],
+    ],
+)
+def test_describe_partial_selection(invalid_row):
+    order = app_order()
+    order["room_preference"].append(invalid_row)
+    summary = ss.describe_order(order)
+    assert summary["rooms"] == ["Room A"]
+    assert summary["room_ids"] == [1]
+    assert summary["room_selection_complete"] is False
+
+
+def test_describe_empty_missing_and_unsupported_selections():
+    order = app_order()
+    order["room_preference"] = []
+    summary = ss.describe_order(order)
+    assert summary["rooms"] == summary["room_ids"] == []
+    assert summary["room_selection_complete"] is True
+
+    order = app_order()
+    order["room_preference"][0][8] = 0
+    summary = ss.describe_order(order)
+    assert summary["rooms"] == summary["room_ids"] == []
+    assert summary["room_selection_complete"] is True
+
+    del order["room_preference"]
+    assert ss.describe_order(order)["room_selection_complete"] is False
+
+    order = app_order()
+    order["is_global"] = 1
+    summary = ss.describe_order(order)
+    assert summary["rooms"] == summary["room_ids"] == []
+    assert summary["room_selection_complete"] is False
+
+    order = app_order()
+    order["areas"] = [[1]]
+    summary = ss.describe_order(order)
+    assert summary["rooms"] == summary["room_ids"] == []
+    assert summary["room_selection_complete"] is False
 
 
 def test_current_utc_offset_is_seconds():
@@ -481,6 +550,22 @@ async def test_store_round_trip(manager, robot):
     assert again.robot_summary["total"] == 1
 
 
+async def test_stored_orders_report_selection_without_writes(manager, robot):
+    order = app_order()
+    manager._apply_add(order)
+    original = copy.deepcopy(FakeStore.saved)
+    again = ss.SpotScrubScheduleManager(manager.hass, manager.coordinator)
+    await again.async_load()
+
+    summary = ss.describe_order(again.orders[order["id"]])
+    assert summary["rooms"] == ["Room A"]
+    assert summary["room_ids"] == [1]
+    assert summary["room_selection_complete"] is True
+    assert FakeStore.saved == original
+    assert again.orders[order["id"]] == order
+    assert robot.sent == []
+
+
 async def test_listener_lifecycle(manager, robot):
     manager.hass.async_create_background_task = MagicMock(
         side_effect=lambda coro, name: coro.close()
@@ -521,14 +606,26 @@ def test_calendar_events():
     ]
     assert events[0].summary == "Robot: room clean"
     assert events[0].end - events[0].start == se.EVENT_LENGTH
-    assert "Room A, Room B" in events[0].description
+    assert "Rooms: Room A" in events[0].description
+    assert "Room B" not in events[0].description
     no_rooms = {**app_order(), "room_preference": []}
     assert (
-        "unknown"
+        "Rooms: none"
         in se.expand_orders([no_rooms], start, start + timedelta(days=7), "R", SYDNEY)[
             0
         ].description
     )
+    partial = app_order()
+    partial["room_preference"].append([3, "Unknown"])
+    description = se.expand_orders(
+        [partial], start, start + timedelta(days=7), "R", SYDNEY
+    )[0].description
+    assert "Rooms: Room A (incomplete)" in description
+    partial["room_preference"] = None
+    description = se.expand_orders(
+        [partial], start, start + timedelta(days=7), "R", SYDNEY
+    )[0].description
+    assert "Rooms: unknown" in description
 
 
 def test_schedule_label():
@@ -568,6 +665,9 @@ async def test_sensor_entity(manager, robot):
     attrs = sensor.extra_state_attributes
     assert sensor.native_value == 1
     assert attrs["schedules"][0]["days"] == ["sun"]
+    assert attrs["schedules"][0]["rooms"] == ["Room A"]
+    assert attrs["schedules"][0]["room_ids"] == [1]
+    assert attrs["schedules"][0]["room_selection_complete"] is True
     assert attrs["in_sync"] is True
     assert attrs["robot_total"] == 1
     assert attrs["robot_checksum"] == robot.md5()
@@ -582,6 +682,9 @@ async def test_switch_entity(manager, robot):
     assert switch.name == "Schedule 10:00 Sun"
     assert switch.is_on is False
     assert switch.extra_state_attributes["time"] == "10:00"
+    assert switch.extra_state_attributes["rooms"] == ["Room A"]
+    assert switch.extra_state_attributes["room_ids"] == [1]
+    assert switch.extra_state_attributes["room_selection_complete"] is True
     await switch.async_turn_on()
     assert switch.is_on is True and robot.orders[order["id"]]["enable"] == 1
     await switch.async_turn_off()
@@ -761,6 +864,9 @@ async def test_services(manager, robot):
         enabled=False,
     )
     assert result["enabled"] is False and result["time"] == "10:00"
+    assert result["rooms"] == ["Room A"]
+    assert result["room_ids"] == [1]
+    assert result["room_selection_complete"] is True
     schedule_id = result["schedule_id"]
     result = await _call(
         _handle_set_robot_schedule,
@@ -788,6 +894,30 @@ async def test_services(manager, robot):
             _handle_set_robot_schedule, coordinator, manager, days=["sun"], time=time(1)
         )
     assert err.value.translation_key == "jdm_schedule_failed"
+
+
+async def test_partial_selection_on_reporting_surfaces(manager):
+    order = app_order()
+    order["room_preference"].append([3, "Unknown"])
+    manager.orders[order["id"]] = order
+    sensor = _entity(se.DysonJdmSchedulesSensor, manager)
+    switch = _entity(se.DysonJdmScheduleSwitch, manager, order["id"])
+    with patch.object(manager, "async_set_schedule", AsyncMock(return_value=order)):
+        response = await _call(
+            _handle_set_robot_schedule,
+            _jdm_coordinator(),
+            manager,
+            schedule_id=order["id"],
+            enabled=True,
+        )
+    for summary in (
+        sensor.extra_state_attributes["schedules"][0],
+        switch.extra_state_attributes,
+        response,
+    ):
+        assert summary["rooms"] == ["Room A"]
+        assert summary["room_ids"] == [1]
+        assert summary["room_selection_complete"] is False
 
 
 async def test_services_refuse_other_devices(manager):
