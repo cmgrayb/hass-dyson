@@ -4,6 +4,9 @@ Documentation for Dyson BLE-only floor-cleaning vacuums (LEC floorcare,
 `connection_category: lecOnly` + device category `flrc`), e.g. the **V16
 Piston Animal** (product type 692B / model SV53-AF).
 
+Floor-care products reported as `connection_category: nonConnected` have no
+supported connection and are not added, even if they appear in the cloud account.
+
 ## Overview
 
 These vacuums have **no Wi-Fi and no MQTT** — they talk exclusively over

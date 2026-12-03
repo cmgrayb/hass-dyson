@@ -1,5 +1,7 @@
 """Test coordinator device communication logic."""
 
+from enum import Enum
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -17,7 +19,100 @@ from custom_components.hass_dyson.const import (
     DISCOVERY_MANUAL,
     DISCOVERY_STICKER,
 )
-from custom_components.hass_dyson.coordinator import DysonDataUpdateCoordinator
+from custom_components.hass_dyson.coordinator import (
+    DysonCloudAccountCoordinator,
+    DysonDataUpdateCoordinator,
+)
+
+
+class ConnectionCategory(Enum):
+    """Test enum matching the cloud API representation."""
+
+    NON_CONNECTED = "nonConnected"
+    BLE = "lecOnly"
+
+
+@pytest.mark.parametrize("category", ["nonConnected", ConnectionCategory.NON_CONNECTED])
+def test_non_connected_device_never_supports_mqtt(category):
+    """Reject non-connected devices even if cloud configuration is populated."""
+    device = SimpleNamespace(
+        connection_category=category, connected_configuration=object()
+    )
+    coordinator = DysonDataUpdateCoordinator.__new__(DysonDataUpdateCoordinator)
+    assert not coordinator._device_has_mqtt_support(device)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("auto_add", [True, False])
+@pytest.mark.parametrize("category", ["nonConnected", ConnectionCategory.NON_CONNECTED])
+async def test_cloud_polling_skips_non_connected_devices(auto_add, category):
+    """Polls retain diagnostics but only create flows for connectable devices."""
+    coordinator = DysonCloudAccountCoordinator.__new__(DysonCloudAccountCoordinator)
+    coordinator.hass = MagicMock()
+    coordinator.config_entry = MagicMock()
+    coordinator.config_entry.data = {
+        "poll_for_devices": True,
+        "auto_add_devices": auto_add,
+    }
+    coordinator._email = "test@example.com"
+    coordinator._last_known_devices = set()
+    non_connected = SimpleNamespace(
+        serial_number="NONCONNECTED", connection_category=category
+    )
+    ble = SimpleNamespace(
+        serial_number="BLE", connection_category=ConnectionCategory.BLE
+    )
+    wifi = SimpleNamespace(serial_number="WIFI", connection_category="wifiOnly")
+    coordinator._fetch_cloud_devices = AsyncMock(
+        return_value=[non_connected, ble, wifi]
+    )
+    coordinator._create_device_entry = AsyncMock()
+    coordinator._create_discovery_flow = AsyncMock()
+    coordinator._create_ble_discovery_flow = AsyncMock()
+
+    result = await coordinator._async_update_data()
+
+    assert {d["serial_number"] for d in result["devices"]} == {
+        "NONCONNECTED",
+        "BLE",
+        "WIFI",
+    }
+    coordinator._create_ble_discovery_flow.assert_awaited_once_with(ble)
+    selected = (
+        coordinator._create_device_entry
+        if auto_add
+        else coordinator._create_discovery_flow
+    )
+    selected.assert_awaited_once_with(wifi)
+    assert coordinator._last_known_devices == {"BLE", "WIFI"}
+
+    # A device that becomes connectable is discovered on a subsequent poll.
+    non_connected.connection_category = "lecOnly"
+    await coordinator._async_update_data()
+    coordinator._create_ble_discovery_flow.assert_awaited_with(non_connected)
+
+    non_connected.connection_category = "nonConnected"
+    await coordinator._async_update_data()
+    assert "NONCONNECTED" not in coordinator._last_known_devices
+    non_connected.connection_category = "lecOnly"
+    await coordinator._async_update_data()
+    assert coordinator._create_ble_discovery_flow.await_count == 3
+
+
+def test_cloud_coordinator_ignores_stored_non_connected_devices():
+    """Stored unsupported devices do not prevent later discovery if connectable."""
+    entry = MagicMock()
+    entry.data = {
+        "devices": [
+            {"serial_number": "NONCONNECTED", "connection_category": "nonConnected"},
+            {"serial_number": "BLE", "connection_category": "lecOnly"},
+        ]
+    }
+    with patch(
+        "custom_components.hass_dyson.coordinator.DataUpdateCoordinator.__init__"
+    ):
+        coordinator = DysonCloudAccountCoordinator(MagicMock(), entry)
+    assert coordinator._last_known_devices == {"BLE"}
 
 
 @pytest.fixture

@@ -37,9 +37,11 @@ def issues():
 
 
 def test_failing_checks_raise_an_issue(issues) -> None:
-    """A failing check raises a warning that names the failing keys."""
+    """Only mapped failing keys are included in the repair."""
     create, delete = issues
-    coordinator = _coordinator({"iuw0": "FAIL", "prot": "FAIL"})
+    coordinator = _coordinator(
+        {"aqs": "FAIL", "iuw0": "FAIL", "mflr": "STLL", "prot": "FAIL"}
+    )
 
     coordinator._async_update_product_error_issue()
 
@@ -51,8 +53,34 @@ def test_failing_checks_raise_an_issue(issues) -> None:
     assert kwargs["translation_key"] == "product_error"
     assert kwargs["translation_placeholders"] == {
         "device_name": "Living room",
-        "errors": "iuw0: FAIL, prot: FAIL",
+        "errors": "aqs: FAIL, mflr: STLL",
     }
+
+
+def test_unknown_checks_clear_existing_issue(issues) -> None:
+    """A previous repair is cleared when only unmapped checks remain."""
+    create, delete = issues
+    coordinator = _coordinator({"aqs": "FAIL", "prot": "FAIL"})
+    coordinator._async_update_product_error_issue()
+
+    coordinator.device.product_errors = {"prot": "FAIL", "iuw0": "FAIL"}
+    coordinator._async_update_product_error_issue()
+
+    create.assert_called_once()
+    delete.assert_called_once_with(coordinator.hass, DOMAIN, ISSUE_ID)
+
+
+def test_known_key_with_unmapped_value_raises_issue(issues) -> None:
+    """The filter is based on fault keys, not individual fault values."""
+    create, delete = issues
+    coordinator = _coordinator({"aqs": "NEW_VALUE"})
+
+    coordinator._async_update_product_error_issue()
+
+    delete.assert_not_called()
+    assert create.call_args.kwargs["translation_placeholders"]["errors"] == (
+        "aqs: NEW_VALUE"
+    )
 
 
 def test_passing_checks_clear_the_issue(issues) -> None:

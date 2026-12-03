@@ -32,6 +32,13 @@ Most common solutions:
 
 ## **Device Connection Issues**
 
+### **Product Error Repairs**
+
+For air-treatment devices, Repairs reports failing self-checks only when their
+fault keys have known mappings. The disabled-by-default Product Error diagnostic
+sensor still reports all failing product and module checks, including unmapped
+keys. A repair clears when no mapped checks are failing.
+
 ### **Device Not Found / mDNS Issues**
 
 **Problem**: Device not discovered automatically, "device not found" errors

@@ -435,9 +435,14 @@ class TestCoordinatorMQTTErrors:
             )
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("has_configuration", [False, True])
     @patch("custom_components.hass_dyson.coordinator.DataUpdateCoordinator.__init__")
     async def test_device_without_mqtt_support_rejected(
-        self, mock_super_init, pure_mock_hass, mock_config_entry_cloud
+        self,
+        mock_super_init,
+        pure_mock_hass,
+        mock_config_entry_cloud,
+        has_configuration,
     ):
         """Test that devices without MQTT support are rejected during setup."""
         from custom_components.hass_dyson.const import UnsupportedDeviceError
@@ -463,7 +468,9 @@ class TestCoordinatorMQTTErrors:
         mock_device_info = MagicMock()
         mock_device_info.name = "Dyson Wash G1"
         mock_device_info.connection_category = "nonConnected"
-        mock_device_info.connected_configuration = None  # No MQTT config
+        mock_device_info.connected_configuration = (
+            object() if has_configuration else None
+        )
 
         mock_cloud_client = MagicMock()
         mock_cloud_client.get_devices = AsyncMock(return_value=[mock_device_info])
@@ -480,6 +487,7 @@ class TestCoordinatorMQTTErrors:
             UnsupportedDeviceError, match="does not support MQTT connection"
         ):
             await coordinator._async_setup_cloud_device()
+        coordinator._extract_device_info.assert_not_called()
 
     @patch("custom_components.hass_dyson.coordinator.DataUpdateCoordinator.__init__")
     def test_firmware_update_status_exception(
