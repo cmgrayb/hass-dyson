@@ -512,6 +512,19 @@ class TestDysonConfigFlowErrorHandling:
 class TestDysonConfigFlowConnectivityTypeFiltering:
     """Test device filtering based on MQTT credential availability."""
 
+    @pytest.mark.parametrize("as_enum", [False, True])
+    def test_non_connected_rejected_even_with_credentials(
+        self, config_flow_with_client, as_enum
+    ):
+        """A non-connected device must not be accepted based on credentials."""
+        device = MagicMock()
+        device.connection_category = (
+            MagicMock(value="nonConnected") if as_enum else "nonConnected"
+        )
+        device.connected_configuration.mqtt.local_broker_credentials = "credentials"
+
+        assert not config_flow_with_client._device_is_supported(device)
+
     @pytest.mark.asyncio
     async def test_unsupported_connectivity_type_handling(
         self, config_flow_with_client
