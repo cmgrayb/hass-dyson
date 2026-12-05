@@ -87,6 +87,44 @@ class TestDysonFragmentAssembler:
         asm = DysonFragmentAssembler()
         assert asm.feed(bytes([0x01, 0xAA])) is None
 
+    def test_duplicated_fragments_assemble_once(self):
+        """Every fragment delivered twice still yields one intact message.
+
+        BlueZ can deliver each GATT notification twice after a reconnect.  The
+        82-byte PayloadB spans five fragments; before duplicates were ignored,
+        the repeat of fragment 1 reset the assembler and the message was lost.
+        """
+        payload = bytes(range(82))
+        frags = fragment_dyson_message(0x07, payload, capacity=20)
+        assert len(frags) == 5
+        asm = DysonFragmentAssembler()
+        messages = []
+        for frag in frags:
+            for _ in range(2):
+                msg = asm.feed(frag)
+                if msg is not None:
+                    messages.append(msg)
+        assert len(messages) == 1
+        assert messages[0].type_id == 0x07
+        assert messages[0].payload == payload
+
+    def test_out_of_sequence_fragment_still_resets(self):
+        """A skipped fragment index still discards the partial message."""
+        asm = DysonFragmentAssembler()
+        asm.feed(bytes([0x82, 0x05, 0xAA]))  # first of 3
+        assert asm.feed(bytes([0x02, 0xCC])) is None  # index 1 skipped
+        # State was reset, so the real fragment 1 is now an orphan.
+        assert asm.feed(bytes([0x01, 0xBB])) is None
+
+    def test_same_index_different_data_resets(self):
+        """A fragment repeating the last index with different bytes is not ignored."""
+        asm = DysonFragmentAssembler()
+        asm.feed(bytes([0x82, 0x05, 0xAA]))  # first of 3
+        assert asm.feed(bytes([0x01, 0xBB])) is None
+        assert asm.feed(bytes([0x01, 0xEE])) is None  # same index, new data
+        # Partial message was discarded, so the final fragment cannot complete it.
+        assert asm.feed(bytes([0x02, 0xCC])) is None
+
 
 # ── Fragment builder ──────────────────────────────────────────────────────────
 
