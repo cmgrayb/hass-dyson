@@ -903,7 +903,7 @@ async def _rb05_set_room_modes(
             f"Robot's current map {current_map} is not the requested map {map_id}"
         )
     rows = copy.deepcopy(validate_preferences(preferences))
-    if preferences.get("prefer_on") != 1 or any(row[11] != 0 for row in rows):
+    if any(row[11] != 0 for row in rows):
         raise HomeAssistantError("Unsupported RB05 preference flags")
     uv = preferences.get("uv_switch")
     if not isinstance(uv, list) or any(

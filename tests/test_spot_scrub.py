@@ -62,7 +62,7 @@ def test_payload_preserves_settings(preferences, option, code):
 
 
 @pytest.mark.parametrize(
-    "change", ["empty", "short", "tail", "flag", "uv", "duplicate", "label"]
+    "change", ["empty", "short", "tail", "uv", "duplicate", "label"]
 )
 def test_unknown_layout_rejected(preferences, change):
     """Never guess a new firmware layout or missing settings."""
@@ -72,8 +72,6 @@ def test_unknown_layout_rejected(preferences, change):
         preferences["room"][0].pop()
     if change == "tail":
         preferences["room"][0][11] = 1
-    if change == "flag":
-        preferences["prefer_on"] = 0
     if change == "uv":
         preferences.pop("uv_switch")
     if change == "duplicate":
@@ -640,3 +638,108 @@ async def test_start_waits_for_room_service(selector):
 async def _after(delay, factory):
     await asyncio.sleep(delay)
     await factory()
+
+
+def test_prefer_on_zero_is_written(preferences):
+    """Matter firmware reports prefer_on 0 after each run; rows still apply."""
+    preferences["prefer_on"] = 0
+    payload = mode_payload(123, preferences, "mop_only")
+    assert payload["prefer_type"] == 1
+    assert all(row[3] == 2 for row in payload["room_preference"])
+
+
+class _ArmDevice:
+    def __init__(self, preferences, reply=None):
+        self.preferences = preferences
+        self.reply = reply
+        self.sent = []
+
+    async def send_jdm_command(self, method, params, timeout=10):
+        if method == "service.get_map_list":
+            return {"map_list": [{"id": 123, "cur": True}]}
+        if method == "service.get_preference":
+            return self.preferences
+        self.sent.append((method, params))
+        if isinstance(self.reply, Exception):
+            raise self.reply
+        return {}
+
+
+@pytest.mark.asyncio
+async def test_arm_rewrites_current_rows_unchanged(preferences):
+    from custom_components.hass_dyson.spot_scrub import arm_room_preferences
+
+    preferences["prefer_on"] = 0
+    device = _ArmDevice(preferences)
+    assert await arm_room_preferences(device) is True
+    ((method, payload),) = device.sent
+    assert method == "service.set_preference"
+    assert payload["map_id"] == 123 and payload["prefer_type"] == 1
+    for sent, read in zip(payload["room_preference"], preferences["room"]):
+        assert len(sent) == 11 and sent[2] == 0
+        assert sent[3:11] == read[3:11]
+
+
+@pytest.mark.asyncio
+async def test_arm_tolerates_nonzero_reply_and_bad_layout(preferences):
+    from custom_components.hass_dyson.spot_scrub import arm_room_preferences
+
+    assert (
+        await arm_room_preferences(_ArmDevice(preferences, RuntimeError("1"))) is True
+    )
+    preferences["room"] = []
+    device = _ArmDevice(preferences)
+    assert await arm_room_preferences(device) is False
+    assert device.sent == []
+
+
+def test_room_plan_fills_dropped_rooms_and_wins_before_start(preferences):
+    """A Matter start leaves only its own rooms; HA's plan restores the rest."""
+    from custom_components.hass_dyson.spot_scrub import RoomPlan
+
+    plan = RoomPlan(None, "serial")
+    full = room_settings_payload(123, preferences, {1: {"cleaning_mode": "mop_only"}})
+    plan.remember(full)
+    # Robot after a Matter run: only room 2, vacuum only, prefer_on 1.
+    truncated = {
+        "prefer_on": 1,
+        "room": [[2, "Room B", 2, 0, 0, 0, 0, 1, 0, 0, 1, 0]],
+        "uv_switch": [[2, 1]],
+    }
+    filled = plan.fill_missing(123, truncated)
+    assert [row[0] for row in filled["room"]] == [2, 1]
+    assert filled["room"][1][3] == MODE_CODES["mop_only"]
+    payload = plan.apply(123, room_settings_payload(123, filled, {}))
+    by_id = {row[0]: row for row in payload["room_preference"]}
+    assert by_id[2][3:10] == full["room_preference"][1][3:10]
+    assert by_id[1][3] == MODE_CODES["mop_only"]
+    assert plan.fill_missing(999, truncated) is truncated
+
+
+@pytest.mark.asyncio
+async def test_robot_start_clean_arms_rows_first():
+    """START goes out only after the room rows are written again."""
+    from unittest.mock import AsyncMock, MagicMock, patch
+
+    from custom_components.hass_dyson.device import DysonDevice
+
+    device = MagicMock()
+    device.is_connected = True
+    device._send_robot_command = AsyncMock()
+    device._get_command_timestamp = MagicMock(return_value="t")
+    order = []
+    device._send_robot_command.side_effect = lambda *_: order.append("start")
+
+    async def arm(_device):
+        order.append("arm")
+        return True
+
+    with (
+        patch(
+            "custom_components.hass_dyson.device.uses_jdm_commands",
+            return_value=True,
+        ),
+        patch("custom_components.hass_dyson.spot_scrub.arm_room_preferences", arm),
+    ):
+        await DysonDevice.robot_start_clean(device, cleaning_mode="global")
+    assert order == ["arm", "start"]

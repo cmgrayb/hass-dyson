@@ -155,7 +155,6 @@ class TestRb05SetRoomModes:
     @pytest.mark.parametrize(
         "preferences",
         [
-            _preferences(prefer_on=0),
             _preferences(room=[[*_row(11, "Living room", 0)[:11], 1]]),
         ],
     )

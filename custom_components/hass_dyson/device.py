@@ -2357,6 +2357,12 @@ class DysonDevice:
             )
             if result.rc != mqtt.MQTT_ERR_SUCCESS:
                 raise RuntimeError("Unable to publish Spot+Scrub request")
+            if method == "service.set_preference":
+                # The robot no longer keeps room rows between runs; remember
+                # what HA wrote so it can be sent again before a start.
+                from .spot_scrub import get_room_plan
+
+                get_room_plan(self).remember(params)
             response = await asyncio.wait_for(future, timeout)
             data = response.get("data", {})
             if (
@@ -4247,6 +4253,13 @@ class DysonDevice:
         )
 
         from .const import ROBOT_CMD_START
+
+        if uses_jdm_commands(self):
+            # Spot+Scrub: write the room rows first, as MyDyson does, or the
+            # robot ignores them for this run (see arm_room_preferences).
+            from .spot_scrub import arm_room_preferences
+
+            await arm_room_preferences(self)
 
         command_data: dict = {
             "msg": ROBOT_CMD_START,
