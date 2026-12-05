@@ -301,6 +301,14 @@ async def test_mixed_modes_and_read_failure(selector):
 
 
 @pytest.mark.asyncio
+async def test_docked_not_charging_is_idle(selector):
+    """A docked robot that is not charging still accepts a mode change."""
+    selector.coordinator.device.robot_state = "INACTIVE_DISCHARGING"
+    await selector.async_select_option("vacuum_only")
+    assert selector.current_option == "vacuum_only"
+
+
+@pytest.mark.asyncio
 async def test_moving_guard(selector):
     """An active clean cannot have its preferences changed."""
     selector.coordinator.device.robot_state = "FULL_CLEAN_RUNNING"

@@ -36,8 +36,14 @@ ROOM_SETTINGS: dict[str, tuple[int, dict[Any, int]]] = {
 }
 
 # Preferences are only written while the robot is docked or finished.
+# A docked robot with a full battery reports INACTIVE_DISCHARGING.
 IDLE_STATES = frozenset(
-    {"INACTIVE_CHARGING", "INACTIVE_CHARGED", "FULL_CLEAN_FINISHED"}
+    {
+        "INACTIVE_CHARGING",
+        "INACTIVE_CHARGED",
+        "INACTIVE_DISCHARGING",
+        "FULL_CLEAN_FINISHED",
+    }
 )
 
 
