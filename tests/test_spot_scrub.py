@@ -751,3 +751,71 @@ async def test_robot_start_clean_arms_rows_first():
     ):
         await DysonDevice.robot_start_clean(device, cleaning_mode="global")
     assert order == ["arm", "start"]
+
+
+@pytest.mark.asyncio
+async def test_arm_reports_unconfirmed_write(preferences):
+    """A write that times out is reported, and the start still goes ahead."""
+    from custom_components.hass_dyson.spot_scrub import arm_room_preferences
+
+    device = _ArmDevice(preferences, TimeoutError())
+    assert await arm_room_preferences(device) is False
+    assert [method for method, _ in device.sent] == ["service.set_preference"]
+
+
+@pytest.mark.asyncio
+async def test_room_plan_is_stored_per_robot(preferences):
+    """With a real hass the plan is loaded once and saved after each write."""
+    from homeassistant.core import HomeAssistant
+
+    from custom_components.hass_dyson.spot_scrub import RoomPlan
+
+    stored = {"123": {"1": {"row": [1, "Room A", 0, 2, 0, 1, 0, 0, 1, 0, 1]}}}
+    with patch("homeassistant.helpers.storage.Store") as store_cls:
+        store = store_cls.return_value
+        store.async_load = AsyncMock(return_value=stored)
+        plan = RoomPlan(MagicMock(spec=HomeAssistant), "TEST-SERIAL")
+        await plan.async_load()
+        await plan.async_load()
+    assert store_cls.call_args.args[1:] == (1, "hass_dyson.room_plan.TEST-SERIAL")
+    store.async_load.assert_awaited_once()
+    assert plan.rooms(123) == stored["123"]
+    plan.remember(room_settings_payload(123, preferences, {}))
+    ((data_func, delay),) = [c.args for c in store.async_delay_save.call_args_list]
+    assert delay == 2 and set(data_func()["123"]) == {"1", "2"}
+
+
+def test_room_plan_ignores_unusable_writes(preferences):
+    """Payloads without a map or rows, and unplanned rooms, are left alone."""
+    from custom_components.hass_dyson.spot_scrub import RoomPlan
+
+    plan = RoomPlan(None, "serial")
+    plan.remember({"room_preference": []})
+    plan.remember({"map_id": 123, "room_preference": "bad"})
+    assert plan.rooms(123) == {}
+    full = room_settings_payload(123, preferences, {})
+    plan.remember({**full, "room_preference": full["room_preference"][:1]})
+    payload = plan.apply(123, full)
+    assert payload["room_preference"][1] == full["room_preference"][1]
+
+
+@pytest.mark.asyncio
+async def test_sent_room_rows_are_remembered(device, preferences):
+    """Only a set_preference HA publishes is kept in the room plan."""
+    from custom_components.hass_dyson.spot_scrub import get_room_plan
+
+    def publish(topic, payload):
+        request = json.loads(payload)
+        device._notify_callbacks(
+            topic.replace("command", "status"),
+            dict(request, code=0, data={"result": 0}),
+        )
+        return MagicMock(rc=0)
+
+    device._mqtt_client.publish.side_effect = publish
+    await device.send_jdm_command("service.get_preference", {})
+    assert get_room_plan(device).rooms(123) == {}
+    await device.send_jdm_command(
+        "service.set_preference", room_settings_payload(123, preferences, {})
+    )
+    assert set(get_room_plan(device).rooms(123)) == {"1", "2"}
