@@ -1,7 +1,7 @@
 # Use the official Python devcontainer image as base - image format is patch-major.minor-OS
 FROM mcr.microsoft.com/devcontainers/python:3-3.14-bookworm
 
-COPY --from=ghcr.io/astral-sh/uv:0.9.8 /uv /uvx /usr/local/bin/
+COPY --from=ghcr.io/astral-sh/uv:0.13.13 /uv /uvx /usr/local/bin/
 ENV UV_SYSTEM_PYTHON=1 \
     UV_PYTHON=/usr/local/bin/python \
     UV_PYTHON_PREFERENCE=only-system
