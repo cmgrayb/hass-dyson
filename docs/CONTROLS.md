@@ -188,7 +188,7 @@ Enable environmental monitoring and data collection even when active air circula
 1. Entity ID: `switch.{device_name}_continuous_monitoring`
 2. Platform: Switch
 3. States: On/Off
-4. Availability: All Environment Cleaner devices with sensors
+4. Availability: Devices that report `rhtm` in their product state
 5. Update Frequency: Real-time with device state changes
 
 ### Behavior
@@ -197,6 +197,9 @@ Enable environmental monitoring and data collection even when active air circula
 - **Off**: Sensors may enter power-saving mode when fan is off
 
 Note: Changing the switch value affects historical data availability for air quality trends
+
+Some devices may need the fan to run briefly after enabling continuous monitoring
+before temperature readings become available.
 
 ### Power Consumption
 
