@@ -121,7 +121,7 @@ Complete setup instructions for integrating your Dyson devices with Home Assista
    Device Capabilities (select all that apply):
       - `AdvanceOscillationDay1` for wide angle oscillation control (0-350 degrees)
       - `Scheduling` for timer and schedule controls (1-480 minutes)
-      - `EnvironmentalData` for continuous monitoring and background data
+      - `EnvironmentalData` for environmental sensor data
       - `ExtendedAQ` for PM2.5/PM10 sensors and HEPA filter monitoring
       - `Heating` for heat mode, temperature control, and climate entity
       - `VOC` for chemical detection (VOC and NO2 sensors)
@@ -323,11 +323,13 @@ Model: 438                      ← Use this for device_type and MQTT prefix
   - Delayed start/stop functions
   - Enables: Timer controls, schedule selects
 
-- **`EnvironmentalData`** (Continuous Monitoring)
+- **`EnvironmentalData`** (Environmental Sensors)
   - Real-time environmental data collection
   - Background sensor monitoring
   - Automatic data reporting
-  - Enables: Continuous monitoring switch
+  - Enables: Supported environmental sensors
+  - The continuous monitoring switch is available when the device reports the `rhtm`
+    product-state key, regardless of its advertised capabilities.
 
 - **`ExtendedAQ`** (Extended Air Quality)
   - PM2.5 and PM10 particulate matter sensors
