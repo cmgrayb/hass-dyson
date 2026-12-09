@@ -172,24 +172,6 @@ class TestExpandScheduleToCalendarEvents:
         assert result[0].start == datetime(2026, 5, 18, 1, 0, tzinfo=UTC)
         assert result[0].end == datetime(2026, 5, 18, 6, 0, tzinfo=UTC)
 
-    def test_two_events_sorted_ascending_span_earlier_to_later(self):
-        """Groups are sorted ascending by startTime; calendar spans first→last."""
-        from custom_components.hass_dyson.calendar import (
-            expand_schedule_to_calendar_events,
-        )
-
-        # Simulate a case where events arrive out of order
-        ev_late = _make_event(start_time="23:00:00", group_id=1, days=[1])
-        ev_early = _make_event(start_time="06:00:00", group_id=1, days=[1])
-        data = _make_data([ev_late, ev_early])  # intentionally reversed
-        start = datetime(2026, 5, 18, 0, 0, tzinfo=UTC)
-        end = datetime(2026, 5, 18, 23, 59, tzinfo=UTC)
-        result = expand_schedule_to_calendar_events(data, start, end)
-        # After ascending sort: first=06:00, last=23:00 → spans 06:00–23:00
-        assert len(result) == 1
-        assert result[0].start == datetime(2026, 5, 18, 6, 0, tzinfo=UTC)
-        assert result[0].end == datetime(2026, 5, 18, 23, 0, tzinfo=UTC)
-
     def test_two_groups_produce_two_events_per_day(self):
         """Two distinct groupIds each produce their own calendar event."""
         from custom_components.hass_dyson.calendar import (
@@ -274,6 +256,89 @@ class TestExpandScheduleToCalendarEvents:
             data, start, start + timedelta(hours=23)
         )
         assert len(result) == 2
+
+    def test_overnight_schedule_spans_to_next_day(self):
+        """An overnight group (start > end) ends on the following day without duplicating the end day."""
+        from custom_components.hass_dyson.calendar import (
+            expand_schedule_to_calendar_events,
+        )
+
+        # Dyson returns [start, end] and shifts end event days by +1 (Mon=1 → Tue=2)
+        ev_start = _make_event(start_time="23:00:00", group_id=2, days=[1])
+        ev_end = _make_event(start_time="09:00:00", group_id=2, days=[2])
+        data = _make_data([ev_start, ev_end])
+        start = datetime(2026, 5, 18, 0, 0, tzinfo=UTC)  # Monday
+        end = datetime(2026, 5, 20, 23, 59, tzinfo=UTC)  # Wednesday
+        result = expand_schedule_to_calendar_events(data, start, end)
+        # Only one event starting Monday 23:00 → Tuesday 09:00 (not repeated on Tuesday)
+        assert len(result) == 1
+        assert result[0].start == datetime(2026, 5, 18, 23, 0, tzinfo=UTC)
+        assert result[0].end == datetime(2026, 5, 19, 9, 0, tzinfo=UTC)
+
+    def test_daytime_and_overnight_schedules_coexist(self):
+        """9 AM–11 PM and 11 PM–9 AM schedules keep distinct start/end times."""
+        from custom_components.hass_dyson.calendar import (
+            expand_schedule_to_calendar_events,
+        )
+
+        night_settings = {"nmod": "ON", "auto": "ON", "oson": "ON"}
+        day_settings = {"nmod": "OFF", "auto": "ON", "oson": "ON"}
+        all_days = [0, 1, 2, 3, 4, 5, 6]
+        shifted_days = [1, 2, 3, 4, 5, 6, 0]
+
+        data = _make_data(
+            [
+                _make_event(
+                    start_time="23:00:00",
+                    group_id=2,
+                    days=all_days,
+                    settings=night_settings,
+                ),
+                _make_event(
+                    start_time="09:00:00",
+                    group_id=2,
+                    days=shifted_days,
+                    settings=night_settings,
+                ),
+                _make_event(
+                    start_time="09:00:00",
+                    group_id=3,
+                    days=all_days,
+                    settings=day_settings,
+                ),
+                _make_event(
+                    start_time="23:00:00",
+                    group_id=3,
+                    days=all_days,
+                    settings=day_settings,
+                ),
+            ]
+        )
+        # Query Monday 00:00–23:59 UTC
+        start = datetime(2026, 5, 18, 0, 0, tzinfo=UTC)
+        end = datetime(2026, 5, 18, 23, 59, tzinfo=UTC)
+        result = expand_schedule_to_calendar_events(
+            data, start, end, device_name="Air Purifier"
+        )
+        spans = {(e.start, e.end, e.summary) for e in result}
+        # Previous night (Sun 23:00 → Mon 09:00), Mon daytime (09:00 → 23:00), Mon night (23:00 → Tue 09:00)
+        assert spans == {
+            (
+                datetime(2026, 5, 17, 23, 0, tzinfo=UTC),
+                datetime(2026, 5, 18, 9, 0, tzinfo=UTC),
+                "Air Purifier: Night Mode, Auto, Oscillating",
+            ),
+            (
+                datetime(2026, 5, 18, 9, 0, tzinfo=UTC),
+                datetime(2026, 5, 18, 23, 0, tzinfo=UTC),
+                "Air Purifier: Auto, Oscillating",
+            ),
+            (
+                datetime(2026, 5, 18, 23, 0, tzinfo=UTC),
+                datetime(2026, 5, 19, 9, 0, tzinfo=UTC),
+                "Air Purifier: Night Mode, Auto, Oscillating",
+            ),
+        }
 
 
 # ---------------------------------------------------------------------------
@@ -383,6 +448,38 @@ class TestDysonScheduleCalendar:
 
         assert result is not None
         assert result.start.hour == 9
+
+    def test_event_property_detects_ongoing_overnight_event_after_midnight(
+        self, mock_coordinator
+    ):
+        """At 02:00 AM, an overnight schedule started at 23:00 the prior day is ongoing."""
+        entity = _make_calendar(mock_coordinator)
+        entity._schedule_data = _make_data(
+            [
+                _make_event(
+                    start_time="23:00:00", group_id=2, days=[0, 1, 2, 3, 4, 5, 6]
+                ),
+                _make_event(
+                    start_time="09:00:00", group_id=2, days=[1, 2, 3, 4, 5, 6, 0]
+                ),
+            ]
+        )
+
+        with (
+            patch(
+                "custom_components.hass_dyson.calendar.dt_util.now",
+                return_value=datetime(2026, 5, 19, 2, 0, tzinfo=UTC),
+            ),
+            patch(
+                "custom_components.hass_dyson.calendar.dt_util.get_default_time_zone",
+                return_value=UTC,
+            ),
+        ):
+            result = entity.event
+
+        assert result is not None
+        assert result.start == datetime(2026, 5, 18, 23, 0, tzinfo=UTC)
+        assert result.end == datetime(2026, 5, 19, 9, 0, tzinfo=UTC)
 
     @pytest.mark.asyncio
     async def test_async_get_events_uses_cache(self, mock_coordinator):
