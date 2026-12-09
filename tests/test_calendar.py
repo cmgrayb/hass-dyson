@@ -340,6 +340,20 @@ class TestExpandScheduleToCalendarEvents:
             ),
         }
 
+    def test_invalid_day_entries_are_ignored_and_fall_back_to_all_days(self):
+        """Non-integer entries in days are skipped; empty result defaults to all days."""
+        from custom_components.hass_dyson.calendar import (
+            expand_schedule_to_calendar_events,
+        )
+
+        ev = _make_event(start_time="09:00:00", days=["invalid"])
+        ev.days.append(None)
+        data = _make_data([ev])
+        start = datetime(2026, 5, 18, 0, 0, tzinfo=UTC)
+        end = start + timedelta(days=7)
+        result = expand_schedule_to_calendar_events(data, start, end)
+        assert len(result) == 7
+
 
 # ---------------------------------------------------------------------------
 # DysonScheduleCalendar entity
