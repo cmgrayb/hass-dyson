@@ -357,6 +357,20 @@ class TestDysonVacuumEntity:
         mock_coordinator_robot.device.robot_resume.assert_not_called()
 
     @pytest.mark.asyncio
+    async def test_spot_scrub_finished_does_not_start_another_clean(
+        self, mock_coordinator_robot
+    ):
+        """A finished Spot+Scrub may still be returning, not ready for a new job."""
+        mock_coordinator_robot.device.robot_state = "FULL_CLEAN_FINISHED"
+        mock_coordinator_robot.device.mqtt_prefix = "RB05"
+        entity = DysonVacuumEntity(mock_coordinator_robot)
+
+        with pytest.raises(HomeAssistantError, match="returned to its dock"):
+            await entity.async_start()
+        mock_coordinator_robot.device.robot_start_clean.assert_not_awaited()
+        mock_coordinator_robot.device.robot_resume.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_start_unavailable_device(self, mock_coordinator_robot):
         """Test start command with unavailable device."""
         entity = DysonVacuumEntity(mock_coordinator_robot)

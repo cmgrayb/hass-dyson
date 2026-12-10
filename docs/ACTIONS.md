@@ -158,6 +158,58 @@ After replacing a HEPA filter, carbon filter, or both, use this action to reset 
 
 Ensure the device accurately tracks filter usage and provides correct replacement notifications.
 
+## Start Target Clean Action
+
+Start one rectangle on the active map of a Spot+Scrub robot. The rectangle is
+`[x_min, y_min, x_max, y_max]` in robot metres, not image pixels. This is
+different from `start_zone_clean`, which selects named rooms.
+
+```yaml
+action: hass_dyson.start_target_clean
+data:
+  device_id: "<device ID>"
+  map_id: "<active map ID>"
+  rectangle: [-1.2, 0.3, 0.6, 1.5]
+  cleaning_mode: vacuumAndMop
+  vacuum_power: auto
+  water_level: low
+  mop_passes: 1
+  dry_passes: 1
+```
+
+The mode may be `vacuum`, `vacuumAndMop`, `mop`, or `vacuumThenMop`; its
+default is `vacuum`. Power defaults to `auto`, water to `low`, and both pass
+counts to 1. A `mop_passes` value of 2 repeats the clean; `dry_passes: 2` did
+not produce a second vacuum pass in the reference RB05 hardware tests. Target
+settings do not change saved room preferences.
+
+The robot must have an active cloud connection, report a ready state, and the
+action verifies the active map. Dyson's cloud translates the target command;
+local-only target cleaning has not been verified.
+Starting while drying requests cancellation of drying first; washing blocks the
+start. After a start is sent, another Spot+Scrub start is blocked until robot
+telemetry confirms a new session. If confirmation never arrives, reload the
+integration after checking the robot before trying again. A sent command is not
+confirmation that cleaning began.
+
+The floor-plan image can expose `map_calibration` for an unrotated locally
+rendered image. Rotated images expose `map_transform` instead: its six
+`world_to_image` values describe `x_pixel = a*x + b*y + c` and
+`y_pixel = d*x + e*y + f`. Both include map ID, image dimensions and a SHA-256
+fingerprint. Calibration is withheld for an unknown or mismatched reported map
+and for images without a verified transform. After startup, reconnection, or a
+map-change notification, calibration is withheld until a later clean starts.
+If map-change notifications follow every clean, calibration may remain
+unavailable. A card must verify the image hash, map and readiness and support
+the relevant transform; the planner card's hass-dyson adapter requires a
+separate update.
+
+A valid rectangle does not guarantee that the area is reachable or free of
+obstacles. Floor plans use a historical clean, and the available API does not
+provide a map revision to confirm its geometry. Supervise the first run,
+re-create targets after remapping, and check the robot's current map before
+replaying a saved action. Hardware validation of RB07 is still needed.
+
 ## Set Room Cleaning Modes Action
 
 ### Description

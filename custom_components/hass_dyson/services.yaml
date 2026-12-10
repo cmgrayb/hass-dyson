@@ -119,6 +119,80 @@ get_cloud_devices:
       selector:
         boolean:
 
+start_target_clean:
+  name: Start Target Clean
+  description: >-
+    Start one rectangular target on a Spot+Scrub robot without changing room
+    settings. Coordinates are in robot metres. The requested map must be active.
+  fields:
+    device_id:
+      name: Device
+      required: true
+      selector:
+        device:
+          integration: hass_dyson
+    map_id:
+      name: Active map ID
+      required: true
+      selector:
+        text:
+    rectangle:
+      name: Rectangle
+      description: "[x_min, y_min, x_max, y_max] in robot metres, not pixels."
+      required: true
+      example: "[-1.2, 0.3, 0.6, 1.5]"
+      selector:
+        object:
+    cleaning_mode:
+      name: Cleaning mode
+      default: vacuum
+      selector:
+        select:
+          options:
+            - vacuum
+            - vacuumAndMop
+            - mop
+            - vacuumThenMop
+    vacuum_power:
+      name: Vacuum power
+      default: auto
+      selector:
+        select:
+          options:
+            - auto
+            - boost
+            - quiet
+            - quick
+    water_level:
+      name: Water level
+      default: low
+      selector:
+        select:
+          options:
+            - veryLow
+            - low
+            - medium
+            - high
+    mop_passes:
+      name: Clean repetitions
+      default: 1
+      selector:
+        number:
+          min: 1
+          max: 2
+          step: 1
+          mode: box
+    dry_passes:
+      name: Vacuum passes
+      description: A value of 2 has not produced a second vacuum pass in RB05 testing.
+      default: 1
+      selector:
+        number:
+          min: 1
+          max: 2
+          step: 1
+          mode: box
+
 start_zone_clean:
   name: Start Zone Clean (Vis Nav)
   description: >-
