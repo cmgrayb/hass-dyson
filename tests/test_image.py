@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import base64
 import builtins
+import hashlib
 import io
 import zlib
 from contextlib import asynccontextmanager
@@ -30,6 +31,7 @@ from custom_components.hass_dyson.image import (
     DysonDustMapImage,
     DysonFloorPlanImage,
     _apply_orientation,
+    _floor_plan_transform,
     _palette_from_floor_plan,
     _render_dust_map_png,
     _render_presentation_png,
@@ -1030,6 +1032,58 @@ class TestRenderV2FloorPlanPng:
         assert result[:4] == b"\x89PNG"
 
 
+@pytest.mark.parametrize("orientation", [0, 90, 180, 270])
+def test_floor_plan_transform_matches_rendered_landmark(orientation):
+    """The affine transform lands on an actual rendered wall at every rotation."""
+    data = {
+        "dimensions": {
+            "width": 8,
+            "height": 6,
+            "resolution": 1,
+            "offsetX": -2,
+            "offsetY": -3,
+        },
+        "orientation": orientation,
+        "zones": [
+            {
+                "presentation": [
+                    {
+                        "start": {"x": 0, "y": -2},
+                        "end": {"x": 1, "y": -2},
+                        "type": 0,
+                    }
+                ]
+            }
+        ],
+    }
+    png = _render_v2_floor_plan_png(data, rotation_deg=orientation)
+    assert png is not None
+    transform = _floor_plan_transform(data, png)
+    assert transform is not None
+    assert transform["image_sha256"] == hashlib.sha256(png).hexdigest()
+    a, b, c, d, e, f = transform["world_to_image"]
+    x, y = 0, -2
+    px, py = round(a * x + b * y + c), round(d * x + e * y + f)
+    img = Image.open(io.BytesIO(png))
+    assert img.size == (transform["image_width"], transform["image_height"])
+    assert img.getpixel((px + 10, py + 10))[:3] == (40, 40, 40)
+    if orientation == 0:
+        assert px == pytest.approx(
+            (x - transform["min_x"]) * transform["pixels_per_metre"]
+        )
+        assert py == pytest.approx(
+            (transform["max_y"] - y) * transform["pixels_per_metre"]
+        )
+    else:
+        assert "pixels_per_metre" not in transform
+
+
+def test_floor_plan_calibration_rejects_missing_resolution():
+    """A rendered fallback without a known scale cannot be calibrated."""
+    data = {"dimensions": {"width": 8, "height": 6, "offsetX": 0, "offsetY": 0}}
+    assert _floor_plan_transform(data, b"image") is None
+
+
 class TestRenderV2MapPng:
     """Test the v2 clean-maps-data PNG renderer."""
 
@@ -1835,6 +1889,66 @@ class TestDysonFloorPlanImage:
         assert entity._render_cache_key is None
         assert entity._cached_png is None
 
+    def test_calibration_only_for_matching_map_and_image(self, mock_coordinator):
+        """Do not publish calibration for stale maps or different image bytes."""
+        entity = self._make_entity(mock_coordinator)
+        mock_coordinator.device.mqtt_prefix = "RB05"
+        mock_coordinator.device.robot_current_map_id = "123"
+        entity._cached_png = b"image"
+        entity._map_transform = {
+            "map_id": "123",
+            "orientation": 0,
+            "image_sha256": hashlib.sha256(b"image").hexdigest(),
+        }
+        entity._map_transform_started = entity._map_invalidated_at + 1
+        assert entity.extra_state_attributes["map_calibration"]["map_id"] == "123"
+        mock_coordinator.device.robot_current_map_id = "456"
+        assert entity.extra_state_attributes == {}
+        mock_coordinator.device.robot_current_map_id = "123"
+        entity._cached_png = b"new image"
+        assert entity.extra_state_attributes == {}
+
+    def test_map_manifest_change_clears_calibration(self, mock_coordinator):
+        """A map change invalidates calibration until a later clean."""
+        entity = self._make_entity(mock_coordinator)
+        entity.async_write_ha_state = MagicMock()
+        entity._manifest_listener_active = True
+        entity._map_transform = {"map_id": "123"}
+        entity._invalidate_map_transform()
+        assert entity._map_transform is None
+        assert entity._map_invalidated_at is not None
+        entity.async_write_ha_state.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_reconnection_immediately_withholds_calibration(
+        self, mock_coordinator
+    ):
+        """A connection change invalidates old geometry before queued callbacks run."""
+        entity = self._make_entity(mock_coordinator)
+        device = mock_coordinator.device
+        device.mqtt_prefix = "RB05"
+        device.robot_current_map_id = "123"
+        entity.async_on_remove = MagicMock()
+        with patch.object(
+            image_module.DysonEntity, "async_added_to_hass", new_callable=AsyncMock
+        ):
+            await entity.async_added_to_hass()
+        entity._cached_png = b"image"
+        entity._map_transform = {
+            "map_id": "123",
+            "orientation": 0,
+            "image_sha256": hashlib.sha256(b"image").hexdigest(),
+        }
+        entity._map_invalidated_at = 100
+        entity._map_transform_started = 101
+        assert entity.extra_state_attributes
+        on_connection = device.add_connection_callback.call_args.args[0]
+        on_connection()
+        assert entity.extra_state_attributes == {}
+        remove = entity.async_on_remove.call_args.args[0]
+        remove()
+        device.remove_connection_callback.assert_called_once_with(on_connection)
+
     @pytest.mark.asyncio
     async def test_build_returns_none_when_no_cleans(self, mock_coordinator):
         """_build returns None when fetch_clean_maps returns empty list."""
@@ -2001,6 +2115,43 @@ class TestDysonFloorPlanImage:
         mock_fp.assert_awaited_once_with(mock_coordinator, "clean-fp-id")
         assert entity._render_cache_key == ("v2fp", "pmap-2", "clean-fp-id")
         assert entity._cached_png == rendered_png
+
+    @pytest.mark.asyncio
+    async def test_manifest_invalidation_waits_for_later_clean(self, mock_coordinator):
+        """Historical geometry remains uncalibrated until a later clean starts."""
+        entity = self._make_entity(mock_coordinator)
+        entity._map_invalidated_at = 100
+        record = _make_clean_record(pmap_id="123", clean_id="old")
+        record.start_time_epoch = 99
+        pmap = _make_persistent_map(presentation_data=None)
+        png = b"floor"
+        cache = image_module.TTLCache(3600)
+        for clean_id in ("old", "new"):
+            cache.set(
+                f"{mock_coordinator.serial_number}:fp:{clean_id}:transform",
+                {"image_sha256": hashlib.sha256(png).hexdigest(), "orientation": 0},
+            )
+        with (
+            patch.object(image_module, "_floor_plan_cache", cache),
+            patch.object(
+                image_module, "fetch_clean_maps", AsyncMock(return_value=[record])
+            ),
+            patch.object(
+                image_module, "_fetch_persist_map", AsyncMock(return_value=pmap)
+            ),
+            patch.object(
+                image_module, "_fetch_map_image", AsyncMock(return_value=None)
+            ),
+            patch.object(
+                image_module, "_fetch_v2_floor_plan_image", AsyncMock(return_value=png)
+            ),
+        ):
+            await entity._build()
+            assert entity._map_transform is None
+            record.clean_id = "new"
+            record.start_time_epoch = 101
+            await entity._build()
+            assert entity._map_transform["map_id"] == "123"
 
     @pytest.mark.asyncio
     async def test_build_v2_floor_plan_via_map_visualizer(self, mock_coordinator):
