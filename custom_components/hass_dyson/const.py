@@ -715,6 +715,15 @@ ROBOT_POWER_OPTIONS_VIS_NAV: Final = {
     ROBOT_POWER_VIS_NAV_BOOST: "Boost Mode",
 }
 
+# Air quality target (qtar) option keys mapped to device codes
+AIR_QUALITY_TARGET_CODES: Final = {
+    "off": "OFF",
+    "good": "0004",
+    "default": "0002",
+    "sensitive": "0003",
+    "very_sensitive": "0001",
+}
+
 ROBOT_STATE_TO_HA_STATE: Final = {
     # Active cleaning states
     ROBOT_STATE_FULL_CLEAN_RUNNING: VacuumActivity.CLEANING,

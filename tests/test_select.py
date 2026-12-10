@@ -1746,3 +1746,83 @@ class TestDysonWaterHardnessSelect:
             if entity.__class__.__name__ == "DysonWaterHardnessSelect"
         ]
         assert len(water_hardness_entities) == 1
+
+
+class TestDysonAirQualityTargetSelect:
+    """Test the qtar-gated air quality target select."""
+
+    @pytest.mark.asyncio
+    async def test_setup_adds_entity_only_when_qtar_present(
+        self, mock_hass, mock_config_entry
+    ):
+        """Entity is created for any device reporting qtar, and not otherwise."""
+        from custom_components.hass_dyson.select import DysonAirQualityTargetSelect
+
+        coordinator = mock_hass.data["hass_dyson"]["NK6-EU-MHA0000A"]
+        coordinator.device_capabilities = []
+
+        add = MagicMock()
+        await async_setup_entry(mock_hass, mock_config_entry, add)
+        assert not any(
+            isinstance(e, DysonAirQualityTargetSelect) for e in add.call_args[0][0]
+        )
+
+        coordinator.data["product-state"]["qtar"] = "0002"
+        add = MagicMock()
+        await async_setup_entry(mock_hass, mock_config_entry, add)
+        assert any(
+            isinstance(e, DysonAirQualityTargetSelect) for e in add.call_args[0][0]
+        )
+
+    @pytest.mark.parametrize(
+        ("code", "option"),
+        [
+            ("OFF", "off"),
+            ("0004", "good"),
+            ("0002", "default"),
+            ("0003", "sensitive"),
+            ("0001", "very_sensitive"),
+            ("9999", None),
+        ],
+    )
+    def test_current_option_mapping(self, mock_coordinator, code, option):
+        """qtar codes map to options; unknown codes give None."""
+        from custom_components.hass_dyson.select import DysonAirQualityTargetSelect
+
+        mock_coordinator.data["product-state"]["qtar"] = code
+        mock_coordinator.device.get_state_value.return_value = code
+        entity = DysonAirQualityTargetSelect(mock_coordinator)
+        assert entity.current_option == option
+
+    @pytest.mark.asyncio
+    async def test_select_option_sends_command(self, mock_coordinator):
+        """Selecting an option sends STATE-SET with the qtar code."""
+        from custom_components.hass_dyson.select import DysonAirQualityTargetSelect
+
+        mock_coordinator.device.get_state_value.return_value = "0002"
+        mock_coordinator.device.send_command = AsyncMock()
+        entity = DysonAirQualityTargetSelect(mock_coordinator)
+        entity.async_write_ha_state = Mock()
+
+        await entity.async_select_option("very_sensitive")
+        mock_coordinator.device.send_command.assert_awaited_once_with(
+            "STATE-SET", {"qtar": "0001"}
+        )
+        assert entity.current_option == "very_sensitive"
+
+        mock_coordinator.device.send_command.reset_mock()
+        await entity.async_select_option("bogus")
+        mock_coordinator.device.send_command.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_select_option_handles_errors(self, mock_coordinator):
+        """Command failures are logged and do not raise."""
+        from custom_components.hass_dyson.select import DysonAirQualityTargetSelect
+
+        mock_coordinator.device.get_state_value.return_value = "0002"
+        mock_coordinator.device.send_command = AsyncMock(side_effect=ConnectionError)
+        entity = DysonAirQualityTargetSelect(mock_coordinator)
+        entity.async_write_ha_state = Mock()
+
+        await entity.async_select_option("good")
+        assert entity.current_option == "default"

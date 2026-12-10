@@ -476,6 +476,16 @@
           "breeze": "Breeze"
         }
       },
+      "air_quality_target": {
+        "name": "Air Quality Target",
+        "state": {
+          "off": "Off",
+          "good": "Good",
+          "default": "Default",
+          "sensitive": "Sensitive",
+          "very_sensitive": "Very Sensitive"
+        }
+      },
       "heating_mode": {
         "name": "Heating Mode"
       },
