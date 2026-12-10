@@ -206,7 +206,6 @@ class DysonDevice:
         self._reconnect_task: asyncio.Task | None = None
         self._preferred_retry_task: asyncio.Task | None = None
         self._fallback_since: float | None = None
-        self._preferred_failure_at: float | None = None
         self._connection_callbacks: list[Callable[[], None]] = []
         self._local_connect_block_until = 0.0
         self._local_failure_count = 0
@@ -509,16 +508,10 @@ class DysonDevice:
         """Return the monotonic start of the current fallback episode."""
         return self._fallback_since
 
-    @property
-    def preferred_failure_at(self) -> float | None:
-        """Return the monotonic time of the latest completed preferred retry failure."""
-        return self._preferred_failure_at
-
     def _start_preferred_retry(self) -> None:
         """Start the periodic preferred-connection retry when using fallback."""
         if self._fallback_since is None:
             self._fallback_since = time.monotonic()
-            self._preferred_failure_at = None
         if self._preferred_retry_task is None or self._preferred_retry_task.done():
             self._preferred_retry_task = self.hass.async_create_background_task(
                 self._preferred_retry_loop(),
@@ -528,7 +521,6 @@ class DysonDevice:
     def _end_fallback_episode(self) -> None:
         """Clear fallback evidence and stop any other retry task."""
         self._fallback_since = None
-        self._preferred_failure_at = None
         task = self._preferred_retry_task
         if task is not None and not task.done():
             try:
@@ -620,13 +612,6 @@ class DysonDevice:
                             await close_task
                             raise
                         return
-                if (
-                    not success
-                    and candidate._network_attempted
-                    and self._fallback_since is not None
-                ):
-                    self._preferred_failure_at = time.monotonic()
-                    self._notify_connection_callbacks()
             finally:
                 if not candidate.promoted:
                     await candidate.disconnect()
@@ -2258,11 +2243,6 @@ class DysonDevice:
     def using_fallback(self) -> bool:
         """Return True while connected over the fallback connection."""
         return self._using_fallback
-
-    @property
-    def preferred_connection_type(self) -> str:
-        """Return the preferred connection type, "local" or "cloud"."""
-        return self._preferred_connection_type
 
     @property
     def has_current_state(self) -> bool:
