@@ -9,6 +9,7 @@ from __future__ import annotations
 import copy
 import json
 import logging
+import math
 from typing import Any
 
 _LOGGER = logging.getLogger(__name__)
@@ -45,6 +46,32 @@ IDLE_STATES = frozenset(
         "FULL_CLEAN_FINISHED",
     }
 )
+
+
+def target_rectangle_points(rectangle: Any) -> list[dict[str, float]]:
+    """Validate a rectangle in robot metres and return its ordered corners."""
+    if not isinstance(rectangle, list | tuple) or len(rectangle) != 4:
+        raise ValueError("Rectangle must contain four coordinates")
+    try:
+        valid = all(
+            not isinstance(value, bool)
+            and isinstance(value, int | float)
+            and math.isfinite(value)
+            for value in rectangle
+        )
+    except OverflowError as err:
+        raise ValueError("Rectangle coordinates must be finite numbers") from err
+    if not valid:
+        raise ValueError("Rectangle coordinates must be finite numbers")
+    xmin, ymin, xmax, ymax = rectangle
+    if xmin >= xmax or ymin >= ymax:
+        raise ValueError("Rectangle must have positive width and height")
+    return [
+        {"x": xmin, "y": ymin},
+        {"x": xmin, "y": ymax},
+        {"x": xmax, "y": ymax},
+        {"x": xmax, "y": ymin},
+    ]
 
 
 def validate_preferences(data: dict[str, Any]) -> list[list[Any]]:

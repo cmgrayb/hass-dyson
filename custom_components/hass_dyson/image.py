@@ -41,6 +41,8 @@ import base64
 import hashlib
 import io
 import logging
+import math
+import time
 import zlib
 from datetime import UTC, datetime
 from functools import partial
@@ -48,10 +50,10 @@ from typing import Any
 
 from homeassistant.components.image import ImageEntity
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .const import DEVICE_CATEGORY_ROBOT, DOMAIN
+from .const import DEVICE_CATEGORY_ROBOT, DOMAIN, ROBOT_MSG_MAP_MANIFEST_UPDATED
 from .coordinator import DysonDataUpdateCoordinator, TTLCache
 from .device_utils import uses_jdm_commands
 from .entity import DysonEntity
@@ -297,8 +299,79 @@ async def _fetch_v2_floor_plan_image(
 
     rotation = int(data.get("orientation") or 0)
     png = _render_v2_floor_plan_png(data, rotation)
+    if png:
+        _floor_plan_cache.set(f"{key}:transform", _floor_plan_transform(data, png))
     _floor_plan_cache.set(key, png if png else b"")
     return png
+
+
+def _floor_plan_transform(data: dict, png: bytes) -> dict[str, Any] | None:
+    """Describe the exact world-to-pixel transform of a rendered v2 floor plan."""
+    dims = data.get("dimensions")
+    if not isinstance(dims, dict):
+        return None
+    width = dims.get("width")
+    height = dims.get("height")
+    resolution = dims.get("resolution")
+    offset_x = dims.get("offsetX")
+    offset_y = dims.get("offsetY")
+    orientation = data.get("orientation") or 0
+    if (
+        type(width) is not int
+        or type(height) is not int
+        or type(orientation) is not int
+        or any(type(v) not in (int, float) for v in (resolution, offset_x, offset_y))
+        or any(abs(v) > 1e100 for v in (resolution, offset_x, offset_y))
+    ):
+        return None
+    orientation %= 360
+    if (
+        width <= 0
+        or height <= 0
+        or resolution <= 0
+        or not all(math.isfinite(v) for v in (resolution, offset_x, offset_y))
+        or orientation not in (0, 90, 180, 270)
+    ):
+        return None
+    factor = max(1, 800 // max(width, height))
+    scale = factor / resolution
+    x0 = -offset_x * scale
+    y0 = (height - 1) * factor + offset_y * scale
+    transforms = {
+        0: (scale, 0, x0, 0, -scale, y0),
+        90: (0, scale, (height - 1) * factor - y0, scale, 0, x0),
+        180: (
+            -scale,
+            0,
+            (width - 1) * factor - x0,
+            0,
+            scale,
+            (height - 1) * factor - y0,
+        ),
+        270: (0, -scale, y0, -scale, 0, (width - 1) * factor - x0),
+    }
+    image_width, image_height = (
+        (width * factor, height * factor)
+        if orientation in (0, 180)
+        else (height * factor, width * factor)
+    )
+    result: dict[str, Any] = {
+        "version": 1,
+        "units": "m",
+        "image_width": image_width,
+        "image_height": image_height,
+        "image_sha256": hashlib.sha256(png).hexdigest(),
+        "world_to_image": list(transforms[orientation]),
+        "orientation": orientation,
+    }
+    if orientation == 0:
+        result.update(
+            pixels_per_metre=scale,
+            padding=0,
+            min_x=offset_x,
+            max_y=offset_y + (height - 1) * resolution,
+        )
+    return result
 
 
 async def _fetch_persist_map(coordinator: DysonDataUpdateCoordinator, map_id: str):
@@ -972,6 +1045,7 @@ class DysonFloorPlanImage(DysonEntity, ImageEntity):
 
     coordinator: DysonDataUpdateCoordinator
     _attr_content_type = "image/png"
+    _unrecorded_attributes = frozenset({"map_calibration", "map_transform"})
 
     def __init__(
         self, hass: HomeAssistant, coordinator: DysonDataUpdateCoordinator
@@ -983,6 +1057,65 @@ class DysonFloorPlanImage(DysonEntity, ImageEntity):
         self._attr_icon = "mdi:floor-plan"
         self._render_cache_key: tuple | None = None
         self._cached_png: bytes | None = None
+        self._map_transform: dict[str, Any] | None = None
+        self._map_invalidated_at = time.time()
+        self._map_transform_started: float | None = None
+        self._manifest_listener_active = False
+
+    async def async_added_to_hass(self) -> None:
+        """Stop exposing calibration after a persistent-map change."""
+        await super().async_added_to_hass()
+        device = self.coordinator.device
+        if device is None or not uses_jdm_commands(device):
+            return
+        self._manifest_listener_active = True
+
+        def on_message(_topic: str, data: dict[str, Any]) -> None:
+            if data.get("msg") == ROBOT_MSG_MAP_MANIFEST_UPDATED:
+                invalidate()
+
+        def invalidate() -> None:
+            self._map_invalidated_at = time.time()
+            self.hass.loop.call_soon_threadsafe(self._invalidate_map_transform)
+
+        device.add_message_callback(on_message)
+        device.add_connection_callback(invalidate)
+
+        @callback
+        def remove_listener() -> None:
+            self._manifest_listener_active = False
+            device.remove_message_callback(on_message)
+            device.remove_connection_callback(invalidate)
+
+        self.async_on_remove(remove_listener)
+
+    @callback
+    def _invalidate_map_transform(self) -> None:
+        if not self._manifest_listener_active:
+            return
+        self._map_invalidated_at = time.time()
+        self._map_transform = None
+        self.async_write_ha_state()
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Publish calibration only for the robot's reported current map."""
+        device = self.coordinator.device
+        transform = self._map_transform
+        if (
+            device is None
+            or not uses_jdm_commands(device)
+            or not device.is_connected
+            or not transform
+            or self._map_transform_started is None
+            or self._map_transform_started <= self._map_invalidated_at
+            or device.robot_current_map_id != transform["map_id"]
+            or not self._cached_png
+            or hashlib.sha256(self._cached_png).hexdigest() != transform["image_sha256"]
+        ):
+            return {}
+        key = "map_calibration" if transform["orientation"] == 0 else "map_transform"
+        return {key: dict(transform)}
 
     @property
     def should_poll(self) -> bool:
@@ -992,9 +1125,11 @@ class DysonFloorPlanImage(DysonEntity, ImageEntity):
     async def _build(self) -> bytes | None:
         cleans = await fetch_clean_maps(self.coordinator)
         if not cleans:
+            self._map_transform = None
             return None
         pmap_id = cleans[0].persistent_map_id
         if not pmap_id:
+            self._map_transform = None
             _LOGGER.warning(
                 "Floor plan for %s: most recent clean record has no"
                 " persistent_map_id — cannot render floor plan",
@@ -1003,6 +1138,7 @@ class DysonFloorPlanImage(DysonEntity, ImageEntity):
             return None
         pmap = await _fetch_persist_map(self.coordinator, pmap_id)
         if not pmap:
+            self._map_transform = None
             _LOGGER.warning(
                 "Floor plan for %s: persistent map %s could not be fetched"
                 " (API error or unsupported endpoint for this device model)",
@@ -1025,6 +1161,7 @@ class DysonFloorPlanImage(DysonEntity, ImageEntity):
             if render_key == self._render_cache_key and self._cached_png:
                 return self._cached_png
             png = await _fetch_map_image(self.coordinator, pmap_id)
+            self._map_transform = None
             if png is None:
                 _LOGGER.debug(
                     "Floor plan for %s: map visualizer returned no image for"
@@ -1038,6 +1175,17 @@ class DysonFloorPlanImage(DysonEntity, ImageEntity):
                 clean_id = cleans[0].clean_id
                 if clean_id:
                     png = await _fetch_v2_floor_plan_image(self.coordinator, clean_id)
+                    transform = _floor_plan_cache.get(
+                        f"{self.coordinator.serial_number}:fp:{clean_id}:transform"
+                    )
+                    started = cleans[0].start_time_epoch
+                    fresh_after_change = (
+                        isinstance(started, int | float)
+                        and started > self._map_invalidated_at
+                    )
+                    if png and transform and fresh_after_change:
+                        self._map_transform = {**transform, "map_id": str(pmap_id)}
+                        self._map_transform_started = started
                 if png is None:
                     _LOGGER.debug(
                         "Floor plan for %s: no floor plan image available for"
@@ -1055,6 +1203,7 @@ class DysonFloorPlanImage(DysonEntity, ImageEntity):
         # The map UUID never changes across map versions — fingerprint the
         # map's content so post-clean re-versions replace the cached render.
         render_key = ("v1fp", pmap_id, _pmap_fingerprint(pmap))
+        self._map_transform = None
         if render_key == self._render_cache_key and self._cached_png:
             return self._cached_png
         try:
