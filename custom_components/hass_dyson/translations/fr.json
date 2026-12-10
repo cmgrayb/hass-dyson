@@ -476,6 +476,16 @@
           "breeze": "Brise"
         }
       },
+      "air_quality_target": {
+        "name": "Cible de qualité de l'air",
+        "state": {
+          "off": "Désactivé",
+          "good": "Bon",
+          "default": "Par défaut",
+          "sensitive": "Sensible",
+          "very_sensitive": "Très sensible"
+        }
+      },
       "heating_mode": {
         "name": "Mode de chauffage"
       },
