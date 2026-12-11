@@ -2723,8 +2723,12 @@ async def _get_coordinator_from_device_id(
     if not device_entry:
         return None
 
-    # Find the config entry associated with this device
-    for config_entry_id in device_entry.config_entries:
+    # Find the config entry associated with this device. Since HA 2026.12 a device
+    # belongs to one config entry (config_entry_id) and the config_entries set is a
+    # deprecated shim, removed in HA 2027.10. Older cores only have the set.
+    entry_id = getattr(device_entry, "config_entry_id", None)
+    entry_ids = [entry_id] if entry_id else list(device_entry.config_entries)
+    for config_entry_id in entry_ids:
         coordinator = hass.data.get(DOMAIN, {}).get(config_entry_id)
         if isinstance(coordinator, DysonDataUpdateCoordinator):
             return coordinator
