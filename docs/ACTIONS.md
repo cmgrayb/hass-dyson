@@ -197,18 +197,19 @@ rendered image. Rotated images expose `map_transform` instead: its six
 `world_to_image` values describe `x_pixel = a*x + b*y + c` and
 `y_pixel = d*x + e*y + f`. Both include map ID, image dimensions and a SHA-256
 fingerprint. Calibration is withheld for an unknown or mismatched reported map
-and for images without a verified transform. After startup, reconnection, or a
-map-change notification, calibration is withheld until a later clean starts.
-If map-change notifications follow every clean, calibration may remain
-unavailable. A card must verify the image hash, map and readiness and support
-the relevant transform; the planner card's hass-dyson adapter requires a
-separate update.
+and for images without a verified transform. For Spot+Scrub/JDM devices, the
+floor plan and transform are rendered from the confirmed active persistent map,
+so a reconnect or map switch does not require starting another clean.
+Calibration remains unavailable when the robot does not report an active map
+and the cloud does not identify exactly one current map. A card must verify the
+image hash, map and readiness and support the relevant transform; the planner
+card's hass-dyson adapter requires a separate update.
 
 A valid rectangle does not guarantee that the area is reachable or free of
-obstacles. Floor plans use a historical clean, and the available API does not
-provide a map revision to confirm its geometry. Supervise the first run,
-re-create targets after remapping, and check the robot's current map before
-replaying a saved action. Hardware validation of RB07 is still needed.
+obstacles. Floor plans use the active persistent map, but the available API
+does not provide a map revision to confirm its geometry. Supervise the first
+run, re-create targets after remapping, and check the robot's current map
+before replaying a saved action. Hardware validation of RB07 is still needed.
 
 ## Set Room Cleaning Modes Action
 

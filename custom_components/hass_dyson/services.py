@@ -727,8 +727,14 @@ _persistent_map_cache = TTLCache(3600)
 
 async def _fetch_persistent_map_metadata(
     coordinator: DysonDataUpdateCoordinator,
+    *,
+    force_refresh: bool = False,
+    allow_stale: bool = True,
 ) -> list:
     """Fetch and cache the Vis Nav persistent-map metadata via libdyson-rest.
+
+    ``force_refresh`` bypasses the TTL cache; ``allow_stale=False`` makes
+    identity-sensitive callers reject metadata from a failed refresh.
 
     Returns a list of ``PersistentMapMeta`` objects (one per stored map).
     Raises ``HomeAssistantError`` on hard failures so service callers can
@@ -737,13 +743,13 @@ async def _fetch_persistent_map_metadata(
     from libdyson_rest.exceptions import DysonAPIError, DysonAuthError
 
     serial = coordinator.serial_number
-    fresh = _persistent_map_cache.get(serial)
+    fresh = None if force_refresh else _persistent_map_cache.get(serial)
     if fresh is not None:
         return fresh
 
     async with coordinator.async_cloud_client() as client:
         if client is None:
-            stale = _persistent_map_cache.get_stale(serial)
+            stale = _persistent_map_cache.get_stale(serial) if allow_stale else None
             if stale is not None:
                 return stale
             raise HomeAssistantError(
@@ -756,7 +762,7 @@ async def _fetch_persistent_map_metadata(
                 api_version=await coordinator.async_discover_map_api_version(client),
             )
         except (DysonAPIError, DysonAuthError) as err:
-            stale = _persistent_map_cache.get_stale(serial)
+            stale = _persistent_map_cache.get_stale(serial) if allow_stale else None
             if stale is not None:
                 return stale
             raise HomeAssistantError(
