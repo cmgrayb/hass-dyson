@@ -326,8 +326,8 @@ class TestFetchPersistMap:
 
         fresh_cache = TTLCache(3600)
         stale_pmap = MagicMock()
-        # Manually inject an expired entry: timestamp = 0 (always expired)
-        fresh_cache._store["VS9-GB-HJA0000A:pmap-99"] = (0.0, stale_pmap)
+        fresh_cache.set("VS9-GB-HJA0000A:pmap-99", stale_pmap)
+        fresh_cache.expire("VS9-GB-HJA0000A:pmap-99")
 
         @asynccontextmanager
         async def null_client():
@@ -373,7 +373,8 @@ class TestFetchPersistMap:
 
         fresh_cache = TTLCache(3600)
         stale_pmap = MagicMock()
-        fresh_cache._store["VS9-GB-HJA0000A:pmap-99"] = (0.0, stale_pmap)
+        fresh_cache.set("VS9-GB-HJA0000A:pmap-99", stale_pmap)
+        fresh_cache.expire("VS9-GB-HJA0000A:pmap-99")
 
         fake_client = AsyncMock()
         fake_client.get_persistent_map = AsyncMock(
@@ -399,10 +400,11 @@ class TestFetchPersistMap:
         from custom_components.hass_dyson.coordinator import TTLCache
 
         fresh_cache = TTLCache(3600)
-        fresh_cache._store["VS9-GB-HJA0000A:pmap-99"] = (
-            0.0,
+        fresh_cache.set(
+            "VS9-GB-HJA0000A:pmap-99",
             _make_persistent_map(pmap_id="pmap-99"),
         )
+        fresh_cache.expire("VS9-GB-HJA0000A:pmap-99")
         fake_client = AsyncMock()
         fake_client.get_persistent_map = AsyncMock(
             side_effect=DysonAPIError("cloud unavailable")
@@ -2016,6 +2018,7 @@ class TestDysonFloorPlanImage:
         """A map change invalidates calibration and requests fresh map metadata."""
         entity = self._make_entity(mock_coordinator)
         entity.async_write_ha_state = MagicMock()
+        entity.async_schedule_update_ha_state = MagicMock()
         entity._manifest_listener_active = True
         entity._map_transform = {"map_id": "123"}
         entity._invalidate_map_transform()
@@ -2023,6 +2026,37 @@ class TestDysonFloorPlanImage:
         assert entity._map_invalidated_at is not None
         assert entity._active_map_metadata_refresh_required is True
         entity.async_write_ha_state.assert_called_once()
+        entity.async_schedule_update_ha_state.assert_called_once_with(
+            force_refresh=True
+        )
+
+    @pytest.mark.asyncio
+    async def test_robot_map_id_change_schedules_immediate_floor_plan_refresh(
+        self, mock_coordinator
+    ):
+        """A changed MQTT map ID invalidates and immediately refreshes the floor plan."""
+        entity = self._make_entity(mock_coordinator)
+        device = mock_coordinator.device
+        device.mqtt_prefix = "RB05"
+        device.robot_current_map_id = "map-upstairs"
+        entity.async_on_remove = MagicMock()
+        entity.async_write_ha_state = MagicMock()
+        entity.async_schedule_update_ha_state = MagicMock()
+        entity.hass.loop.call_soon_threadsafe.side_effect = lambda callback: callback()
+
+        with patch.object(
+            image_module.DysonEntity, "async_added_to_hass", new_callable=AsyncMock
+        ):
+            await entity.async_added_to_hass()
+
+        on_message = device.add_message_callback.call_args.args[0]
+        device.robot_current_map_id = "map-downstairs"
+        on_message("topic", {"msg": "STATE-CHANGE"})
+
+        assert entity._active_map_metadata_refresh_required is True
+        entity.async_schedule_update_ha_state.assert_called_once_with(
+            force_refresh=True
+        )
 
     @pytest.mark.asyncio
     async def test_reconnection_immediately_withholds_calibration(
