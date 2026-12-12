@@ -1207,7 +1207,7 @@ wheels = [
 
 [[package]]
 name = "hass-dyson"
-version = "0.40.1"
+version = "0.41.0b5"
 source = { editable = "." }
 dependencies = [
     { name = "cryptography" },
@@ -1243,7 +1243,7 @@ requires-dist = [
     { name = "cryptography", specifier = ">=50.0.0" },
     { name = "homeassistant", specifier = "==2026.12.0" },
     { name = "idna", marker = "extra == 'dev'", specifier = ">=3.21" },
-    { name = "libdyson-rest", specifier = "==0.17.2" },
+    { name = "libdyson-rest", specifier = "==0.18.0b1" },
     { name = "mypy", marker = "extra == 'dev'", specifier = "==2.4.1" },
     { name = "paho-mqtt", specifier = ">=2.2.0" },
     { name = "pytest", marker = "extra == 'dev'", specifier = "==9.2.0" },
@@ -1495,16 +1495,16 @@ wheels = [
 
 [[package]]
 name = "libdyson-rest"
-version = "0.17.2"
+version = "0.18.0b1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cryptography" },
     { name = "httpx" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/e7/20/378bd94a0150fd66cf0dab775e1641378985786f4c3367202c7f2cb80642/libdyson_rest-0.17.2.tar.gz", hash = "sha256:fdc87197651b127d78190643d446eda638b709f92e1039e96c3070c5285770a7", size = 67452, upload-time = "2026-10-28T16:31:06.842Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/5c/7a/aeb6690011aec649828e9e4c69823ebca273807007d238ec961bcff8de32/libdyson_rest-0.18.0b1.tar.gz", hash = "sha256:0f9002550819170356b3121d9c112aa85578d0b003770954dc823fdd674a1169", size = 67594, upload-time = "2026-12-11T19:20:04.172Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/e6/02/feb379c318e7ad3cd93de1bbd8cfc19581b85b4b1e6b0bc20e3d0398b280/libdyson_rest-0.17.2-py3-none-any.whl", hash = "sha256:c3109b87ae950462b224b672ba311737388635ef041442018e031456e4762e28", size = 62393, upload-time = "2026-10-28T16:31:05.434Z" },
+    { url = "https://files.pythonhosted.org/packages/70/7b/f8764dd9b38a5648f71219b6f9dcfa89df6e0ef5d505ec573f83d1cca096/libdyson_rest-0.18.0b1-py3-none-any.whl", hash = "sha256:5edf93a9a77d4519094c27be4bd4bc501c99067ce175dbb294b13b6b2294d625", size = 62534, upload-time = "2026-12-11T19:20:02.92Z" },
 ]
 
 [[package]]
