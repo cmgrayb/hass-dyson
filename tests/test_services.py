@@ -700,11 +700,35 @@ class TestServiceUtilities:
         ) as mock_device_reg:
             mock_registry = MagicMock()
             mock_device = MagicMock()
-            mock_device.config_entries = {"test_entry"}  # This is a set
+            mock_device.config_entry_id = "test_entry"
             mock_registry.async_get.return_value = mock_device
             mock_device_reg.return_value = mock_registry
 
             # Set up hass.data properly
+            mock_hass.data = {DOMAIN: {"test_entry": mock_coordinator}}
+
+            result = await _get_coordinator_from_device_id(mock_hass, "test_device_id")
+
+            assert result == mock_coordinator
+
+    @pytest.mark.asyncio
+    async def test_get_coordinator_from_device_id_legacy_config_entries(
+        self, mock_hass, mock_coordinator
+    ):
+        """Test lookup on a core whose DeviceEntry has no config_entry_id (< 2026.12)."""
+        from custom_components.hass_dyson.coordinator import DysonDataUpdateCoordinator
+
+        mock_coordinator.__class__ = DysonDataUpdateCoordinator
+
+        with patch(
+            "homeassistant.helpers.device_registry.async_get"
+        ) as mock_device_reg:
+            mock_registry = MagicMock()
+            mock_device = MagicMock(spec=["config_entries"])
+            mock_device.config_entries = {"other_entry", "test_entry"}
+            mock_registry.async_get.return_value = mock_device
+            mock_device_reg.return_value = mock_registry
+
             mock_hass.data = {DOMAIN: {"test_entry": mock_coordinator}}
 
             result = await _get_coordinator_from_device_id(mock_hass, "test_device_id")
