@@ -1098,6 +1098,7 @@ class DysonFloorPlanImage(DysonEntity, ImageEntity):
         self._map_transform_source: str | None = None
         self._active_map_metadata_checked_at = 0.0
         self._active_map_metadata_refresh_required = True
+        self._last_robot_map_id: str | None = None
 
     async def async_added_to_hass(self) -> None:
         """Refresh active-map geometry after connection or manifest changes."""
@@ -1106,9 +1107,18 @@ class DysonFloorPlanImage(DysonEntity, ImageEntity):
         if device is None or not uses_jdm_commands(device):
             return
         self._manifest_listener_active = True
+        self._last_robot_map_id = device.robot_current_map_id
 
         def on_message(_topic: str, data: dict[str, Any]) -> None:
             if data.get("msg") == ROBOT_MSG_MAP_MANIFEST_UPDATED:
+                invalidate()
+            elif data.get("msg") in {"CURRENT-STATE", "STATE-CHANGE"}:
+                self.hass.loop.call_soon_threadsafe(check_map_id)
+
+        def check_map_id() -> None:
+            map_id = device.robot_current_map_id
+            if map_id != self._last_robot_map_id:
+                self._last_robot_map_id = map_id
                 invalidate()
 
         def invalidate() -> None:
@@ -1140,6 +1150,7 @@ class DysonFloorPlanImage(DysonEntity, ImageEntity):
         _persistent_map_cache.invalidate(self.coordinator.serial_number)
         _persist_map_cache.invalidate_prefix(f"{self.coordinator.serial_number}:")
         self.async_write_ha_state()
+        self.async_schedule_update_ha_state(force_refresh=True)
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
