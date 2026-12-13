@@ -44,10 +44,12 @@ from homeassistant.util import dt as dt_util
 from .const import DOMAIN
 from .device_utils import mask_serial
 from .spot_scrub import (
+    ROOM_SETTINGS,
     read_preferences,
     resolve_room_settings,
     room_name,
     room_settings_payload,
+    validate_preferences,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -185,6 +187,94 @@ def _uv_is_off(uv: Any) -> bool:
     return not isinstance(uv, list) or all(
         isinstance(item, list) and len(item) == 2 and item[1] == 0 for item in uv
     )
+
+
+def _resolve_schedule_rooms(
+    preferences: dict[str, Any], rooms: list[int | str]
+) -> list[int]:
+    """Resolve an ordered room selection without accepting ambiguous names."""
+    if not isinstance(rooms, list) or not rooms:
+        raise ValueError("Select at least one room")
+    rows = validate_preferences(preferences)
+    ids = {row[0] for row in rows}
+    names: dict[str, list[int]] = {}
+    for row in rows:
+        names.setdefault(room_name(row).strip().casefold(), []).append(row[0])
+    selected: list[int] = []
+    for room in rooms:
+        if type(room) is int:
+            matches = [room] if room in ids else []
+        elif isinstance(room, str) and room.strip():
+            text = room.strip()
+            if text.isdigit() and int(text) in ids:
+                matches = [int(text)]
+            else:
+                matches = names.get(text.casefold(), [])
+        else:
+            raise ValueError("A room must be an ID or a non-empty name")
+        if len(matches) != 1:
+            raise ValueError("Unknown or ambiguous room selection")
+        if matches[0] in selected:
+            raise ValueError("A room may only be selected once")
+        selected.append(matches[0])
+    return selected
+
+
+def _schedule_room_rows(
+    order: dict[str, Any], map_id: int, preferences: dict[str, Any]
+) -> list[list[Any]]:
+    """Validate that a stored schedule can be safely edited on the current map."""
+    rows = order.get("room_preference")
+    if (
+        type(order.get("map_id")) is not int
+        or order["map_id"] != map_id
+        or type(order.get("is_global")) is not int
+        or order["is_global"] != 0
+        or order.get("areas") != []
+        or not isinstance(rows, list)
+        or not rows
+        or type(order.get("room_count")) is not int
+        or order["room_count"] != len(rows)
+    ):
+        raise ValueError("Schedule rooms do not match the current map")
+    ids: set[int] = set()
+    for row in rows:
+        if (
+            not isinstance(row, list)
+            or len(row) not in (11, 12)
+            or type(row[0]) is not int
+            or row[0] in ids
+            or not isinstance(row[1], str)
+            or type(row[8]) is not int
+            or row[8] not in (0, 1)
+            or type(row[10]) is not int
+            or (len(row) == 12 and row[11] != 0)
+        ):
+            raise ValueError("Unsupported schedule room preferences")
+        ids.add(row[0])
+    if ids != {row[0] for row in validate_preferences(preferences)}:
+        raise ValueError("Schedule rooms do not match the current map")
+    _ordered_uv(order.get("uv_switch"), [row[0] for row in rows])
+    return rows
+
+
+def _ordered_uv(uv: Any, room_ids: list[int]) -> list[list[Any]]:
+    """Return UV rows in room order, rejecting missing or ambiguous rows."""
+    if not isinstance(uv, list):
+        raise ValueError("Unsupported schedule UV preferences")
+    by_id: dict[int, list[Any]] = {}
+    for item in uv:
+        if (
+            not isinstance(item, list)
+            or len(item) != 2
+            or type(item[0]) is not int
+            or item[0] in by_id
+        ):
+            raise ValueError("Unsupported schedule UV preferences")
+        by_id[item[0]] = item
+    if set(by_id) != set(room_ids):
+        raise ValueError("Schedule UV preferences do not match its rooms")
+    return [copy.deepcopy(by_id[room_id]) for room_id in room_ids]
 
 
 def current_utc_offset() -> int:
@@ -455,6 +545,7 @@ class SpotScrubScheduleManager:
         hour: int | None = None,
         minute: int | None = None,
         enabled: bool | None = None,
+        rooms: list[int | str] | None = None,
         room_modes: dict[Any, Any] | None = None,
     ) -> dict[str, Any]:
         """Create (no id) or change a schedule on the robot; returns the order."""
@@ -474,20 +565,48 @@ class SpotScrubScheduleManager:
             order: dict[str, Any] = copy.deepcopy(existing) if existing else {}
             order_id = existing["id"] if existing else self._new_id()
             uv_on = copy.deepcopy(self._uv_on.get(order_id))
-            if existing is None or room_modes:
+            if (rooms is not None or room_modes is not None) and self.in_sync is False:
+                raise ValueError("Resynchronize schedules before changing rooms")
+            if existing is None or rooms is not None or room_modes is not None:
                 map_id, preferences = await read_preferences(device)
                 changes = (
-                    resolve_room_settings(preferences, room_modes) if room_modes else {}
+                    resolve_room_settings(preferences, room_modes)
+                    if room_modes is not None
+                    else {}
                 )
-                plan = room_settings_payload(map_id, preferences, changes)
-                order.update(
-                    map_id=plan["map_id"],
-                    room_count=len(plan["room_preference"]),
-                    prefer_type=plan["prefer_type"],
-                    room_preference=plan["room_preference"],
-                    uv_switch=plan["uv_switch"],
-                )
-                uv_on = copy.deepcopy(plan["uv_switch"])
+                if existing is None:
+                    plan = room_settings_payload(map_id, preferences, changes)
+                    order.update(
+                        map_id=plan["map_id"],
+                        room_count=len(plan["room_preference"]),
+                        prefer_type=plan["prefer_type"],
+                        is_global=0,
+                        areas=[],
+                        room_preference=plan["room_preference"],
+                        uv_switch=plan["uv_switch"],
+                    )
+                    uv_on = copy.deepcopy(plan["uv_switch"])
+                if existing is not None:
+                    rows = _schedule_room_rows(order, map_id, preferences)
+                    for row in rows:
+                        for setting, option in changes.get(row[0], {}).items():
+                            index, codes = ROOM_SETTINGS[setting]
+                            row[index] = codes[option]
+                if rooms is not None:
+                    rows = _schedule_room_rows(order, map_id, preferences)
+                    selected = _resolve_schedule_rooms(preferences, rooms)
+                    by_id = {row[0]: row for row in rows}
+                    ordered = [by_id[room_id] for room_id in selected]
+                    ordered.extend(row for row in rows if row[0] not in selected)
+                    selected_ids = set(selected)
+                    for index, row in enumerate(ordered, 1):
+                        row[8] = int(row[0] in selected_ids)
+                        row[10] = index
+                    room_ids = [row[0] for row in ordered]
+                    order["room_preference"] = ordered
+                    order["uv_switch"] = _ordered_uv(order["uv_switch"], room_ids)
+                    if uv_on is not None:
+                        uv_on = _ordered_uv(uv_on, room_ids)
 
             enable = (
                 (1 if enabled else 0)
@@ -496,13 +615,23 @@ class SpotScrubScheduleManager:
             )
             uv = order.get("uv_switch", [])
             if enable:
-                if _uv_is_off(uv) and uv_on is None:
-                    _, preferences = await read_preferences(device)
-                    rows = room_settings_payload(0, preferences, {})["uv_switch"]
-                    by_room = {item[0]: item for item in rows}
-                    uv_on = [copy.deepcopy(by_room.get(item[0], item)) for item in uv]
-                if _uv_is_off(uv) and uv_on is not None:
-                    uv = uv_on
+                room_edit = rooms is not None or room_modes is not None
+                restore_uv = not room_edit or existing is None or not existing["enable"]
+                if restore_uv and _uv_is_off(uv):
+                    if uv_on is None:
+                        uv_map_id, preferences = await read_preferences(device)
+                        rows = room_settings_payload(0, preferences, {})["uv_switch"]
+                        if room_edit:
+                            if uv_map_id != order["map_id"]:
+                                raise ValueError("Schedule map changed during the edit")
+                            uv_on = _ordered_uv(rows, [item[0] for item in uv])
+                        else:
+                            by_room = {item[0]: item for item in rows}
+                            uv_on = [
+                                copy.deepcopy(by_room.get(item[0], item)) for item in uv
+                            ]
+                    if uv_on is not None:
+                        uv = uv_on
             else:
                 uv = _uv_off(uv)
 
