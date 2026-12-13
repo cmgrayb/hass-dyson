@@ -264,6 +264,13 @@ def _day_name(value: Any) -> str:
     return day
 
 
+def _schedule_room(value: Any) -> int | str:
+    """Validate a room ID or name in a schedule selection."""
+    if type(value) is int or (isinstance(value, str) and value.strip()):
+        return value
+    raise vol.Invalid("A room must be an ID or a non-empty name")
+
+
 # Spot+Scrub schedules kept on the robot. Without schedule_id a new schedule is
 # created (days and time required) using the robot's current room settings,
 # changed by room_modes (same shape as set_room_cleaning_modes) when given.
@@ -275,6 +282,7 @@ SERVICE_SET_ROBOT_SCHEDULE_SCHEMA = vol.Schema(
         vol.Optional("days"): vol.All(cv.ensure_list, [_day_name], vol.Length(min=1)),
         vol.Optional("time"): cv.time,
         vol.Optional("enabled"): cv.boolean,
+        vol.Optional("rooms"): vol.All([_schedule_room], vol.Length(min=1)),
         vol.Optional("room_modes"): vol.All(
             {vol.Coerce(str): vol.Any(vol.In(tuple(MODE_CODES)), dict)},
             vol.Length(min=1),
@@ -1325,6 +1333,7 @@ async def _handle_set_robot_schedule(
             hour=at.hour if at else None,
             minute=at.minute if at else None,
             enabled=call.data.get("enabled"),
+            rooms=call.data.get("rooms"),
             room_modes=call.data.get("room_modes"),
         )
     except (RuntimeError, ValueError, TimeoutError) as err:
