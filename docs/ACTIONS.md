@@ -273,13 +273,15 @@ New schedules inherit the robot's current room settings and, if Rooms is omitted
 
 Room-related changes are rejected if Home Assistant knows its schedule copy is out of sync, or if the schedule's map, room rows, or UV settings cannot be safely matched to the current map. Resynchronize the schedule or check the current map before trying again.
 
-The action returns the schedule (`schedule_id`, `enabled`, `days`, `time`, `repeat`, `rooms`, `room_ids`, `room_selection_complete`). `rooms` and `room_ids` contain selected room names and their corresponding integer IDs in payload order; that order is not a verified cleaning order. `room_selection_complete` is false when the room selection cannot be fully interpreted, so the lists may be partial or empty. An empty list with `room_selection_complete: true` means no rooms are selected.
+The action returns the schedule (`schedule_id`, `enabled`, `days`, `time`, `repeat`, `rooms`, `room_ids`, `room_selection_complete`, `map_id`). `rooms` and `room_ids` contain selected room names and their corresponding integer IDs in payload order; that order is not a verified cleaning order. `room_selection_complete` is false when the room selection cannot be fully interpreted, so the lists may be partial or empty. An empty list with `room_selection_complete: true` means no rooms are selected.
 
 Each schedule also gets a switch entity to turn it on or off, the robot's Schedules sensor lists every schedule, and the Schedule calendar shows the enabled ones. The sensor and switch expose the same selection fields as the action response. The calendar displays selected names and indicates when the list is incomplete or unknown.
 
 The same selection interpretation is used for JDM robots; selection-specific capture evidence is currently from RB05. Explicit selection writes and their physical execution have not yet been verified on a robot. A successful action confirms that the robot accepted the command, not that its full schedule or cleaning order was independently read back.
 
 Home Assistant keeps its own copy of the schedules: the robot only reports a summary (count and checksum). Schedules created or changed in MyDyson while Home Assistant is connected are picked up automatically. If one was changed while Home Assistant was not running, a repair issue appears and the Schedules sensor's `in_sync` attribute turns false; switching that schedule off and on again in MyDyson resyncs it.
+
+The robot summarizes only the schedules of its active map, so Home Assistant compares each map separately: `in_sync` (and the repair issue) describes the active map, reported as the Schedules sensor's `active_map_id`, and schedules on other maps are kept untouched. Every schedule carries its `map_id` so cards can filter by map.
 
 Room-selection completeness describes the stored order's format; it does not mean that Home Assistant's copy is in sync with the robot.
 
