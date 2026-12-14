@@ -61,6 +61,7 @@ PENDING_TTL = 60.0
 ADD_ORDER = "service.add_order"
 DEL_ORDER = "service.del_order"
 GET_ORDER = "service.get_order"
+SET_CUR_MAP = "service.set_cur_map"
 
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 DAY_BITS = {day: 1 << index for index, day in enumerate(DAYS)}
@@ -176,6 +177,7 @@ def describe_order(order: dict[str, Any]) -> dict[str, Any]:
         "rooms": names,
         "room_ids": ids,
         "room_selection_complete": complete,
+        "map_id": order.get("map_id"),
     }
 
 
@@ -300,8 +302,9 @@ class SpotScrubScheduleManager:
         self.robot_summary: dict[str, Any] | None = None
         self.summary_checked: str | None = None
         self.in_sync: bool | None = None
-        self._synced_md5: str | None = None
-        self._expect_baseline = False
+        self._synced_md5: dict[int, str | None] = {}
+        self._expect_baseline: set[int] = set()
+        self.active_map_id: int | None = None
         self._pending: dict[str, tuple[str, Any, float]] = {}
         self._lock = asyncio.Lock()
         self._listeners: list[Callable[[], None]] = []
@@ -337,7 +340,12 @@ class SpotScrubScheduleManager:
         }
         self.robot_summary = data.get("robot_summary")
         self.summary_checked = data.get("summary_checked")
-        self._synced_md5 = data.get("synced_md5")
+        synced = data.get("synced_md5")
+        if isinstance(synced, dict):
+            self._synced_md5 = {
+                int(key): value for key, value in synced.items() if str(key).isdigit()
+            }
+        self.active_map_id = data.get("active_map_id")
         self.in_sync = data.get("in_sync")
 
     def _data_to_save(self) -> dict[str, Any]:
@@ -346,7 +354,8 @@ class SpotScrubScheduleManager:
             "uv_on": {str(key): value for key, value in self._uv_on.items()},
             "robot_summary": self.robot_summary,
             "summary_checked": self.summary_checked,
-            "synced_md5": self._synced_md5,
+            "synced_md5": {str(key): v for key, v in self._synced_md5.items()},
+            "active_map_id": self.active_map_id,
             "in_sync": self.in_sync,
         }
 
@@ -404,7 +413,7 @@ class SpotScrubScheduleManager:
         if not topic.endswith(("/command/jdm", "/status/jdm")):
             return
         method = data.get("method")
-        if method not in (ADD_ORDER, DEL_ORDER, GET_ORDER):
+        if method not in (ADD_ORDER, DEL_ORDER, GET_ORDER, SET_CUR_MAP):
             return
         self.hass.loop.call_soon_threadsafe(
             self._handle_message, topic, copy.deepcopy(data)
@@ -419,7 +428,7 @@ class SpotScrubScheduleManager:
             if now - sent > PENDING_TTL:
                 del self._pending[key]
         if topic.endswith("/command/jdm"):
-            if method in (ADD_ORDER, DEL_ORDER):
+            if method in (ADD_ORDER, DEL_ORDER, SET_CUR_MAP):
                 self._pending[msg_id] = (method, data.get("params"), now)
             return
         reply = data.get("data")
@@ -434,12 +443,28 @@ class SpotScrubScheduleManager:
             return
         sent_method, params, _ = pending
         try:
-            if sent_method == ADD_ORDER:
+            if sent_method == SET_CUR_MAP:
+                self._apply_map_change(params)
+            elif sent_method == ADD_ORDER:
                 self._apply_add(params)
             elif isinstance(params, dict) and type(params.get("id")) is int:
                 self._apply_delete(params["id"])
         except ValueError as err:
             _LOGGER.debug("Ignoring unrecognized order: %s", err)
+
+    @callback
+    def _apply_map_change(self, params: Any) -> None:
+        map_id = params.get("map_id") if isinstance(params, dict) else None
+        if type(map_id) is not int or map_id == self.active_map_id:
+            return
+        self.active_map_id = map_id
+        self._schedule_save()
+        self.hass.async_create_background_task(
+            self.async_poll(), f"{DOMAIN} schedule summary"
+        )
+
+    def _known_total(self, map_id: int | None) -> int:
+        return sum(1 for order in self.orders.values() if order["map_id"] == map_id)
 
     @callback
     def _apply_add(self, params: Any) -> None:
@@ -449,38 +474,45 @@ class SpotScrubScheduleManager:
         self.orders[order["id"]] = order
         if order["enable"] == 1 and not _uv_is_off(order.get("uv_switch")):
             self._uv_on[order["id"]] = copy.deepcopy(order["uv_switch"])
-        self._expect_baseline = True
+        self._expect_baseline.add(order["map_id"])
         self._schedule_save()
         self._notify()
 
     @callback
     def _apply_delete(self, order_id: int) -> None:
         self._uv_on.pop(order_id, None)
-        if self.orders.pop(order_id, None) is None:
+        removed = self.orders.pop(order_id, None)
+        if removed is None:
             return
-        self._expect_baseline = True
+        self._expect_baseline.add(removed["map_id"])
         self._schedule_save()
         self._notify()
 
     @callback
-    def _apply_summary(self, lite: Any) -> None:
+    def _apply_summary(self, lite: Any, map_id: int | None = None) -> None:
+        """Apply a summary; the robot reports only its active map's schedules."""
         if not isinstance(lite, dict) or type(lite.get("total")) is not int:
+            return
+        if map_id is not None:
+            self.active_map_id = map_id
+        map_id = self.active_map_id
+        if map_id is None:
             return
         self.robot_summary = {
             key: lite.get(key) for key in ("total", "enable", "md5", "timestamp")
         }
         self.summary_checked = dt_util.utcnow().isoformat()
         md5 = lite.get("md5")
-        if lite["total"] != len(self.orders):
+        if lite["total"] != self._known_total(map_id):
             in_sync = False
-        elif self._expect_baseline or self._synced_md5 is None:
+        elif map_id in self._expect_baseline or map_id not in self._synced_md5:
             # The robot's list now matches a change HA saw (or HA's first
-            # look): remember its checksum as the in-step value.
-            self._synced_md5 = md5
-            self._expect_baseline = False
+            # look at this map): remember its checksum as the in-step value.
+            self._synced_md5[map_id] = md5
+            self._expect_baseline.discard(map_id)
             in_sync = True
         else:
-            in_sync = md5 == self._synced_md5
+            in_sync = md5 == self._synced_md5[map_id]
         self._set_in_sync(in_sync)
         self._schedule_save()
         self._notify()
@@ -507,7 +539,7 @@ class SpotScrubScheduleManager:
             translation_placeholders={
                 "device_name": str(self.coordinator.device_name),
                 "robot_total": str((self.robot_summary or {}).get("total")),
-                "known_total": str(len(self.orders)),
+                "known_total": str(self._known_total(self.active_map_id)),
             },
         )
 
@@ -521,11 +553,16 @@ class SpotScrubScheduleManager:
         if device is None:
             return
         try:
+            maps = await device.send_jdm_command("service.get_map_list", {})
+            current = [m for m in maps.get("map_list", []) if m.get("cur") is True]
+            map_id = current[0].get("id") if len(current) == 1 else None
+            if type(map_id) is not int:
+                return
             reply = await device.send_jdm_command(GET_ORDER, {})
         except (RuntimeError, ValueError, TimeoutError) as err:
             _LOGGER.debug("Unable to read Spot+Scrub schedule summary: %s", err)
             return
-        self._apply_summary(reply.get("order_data_lite"))
+        self._apply_summary(reply.get("order_data_lite"), map_id)
 
     # ------------------------------------------------------------------
     # Writes from Home Assistant
