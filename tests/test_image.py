@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import base64
 import builtins
+import hashlib
 import io
 import zlib
 from contextlib import asynccontextmanager
@@ -30,6 +31,7 @@ from custom_components.hass_dyson.image import (
     DysonDustMapImage,
     DysonFloorPlanImage,
     _apply_orientation,
+    _floor_plan_transform,
     _palette_from_floor_plan,
     _render_dust_map_png,
     _render_presentation_png,
@@ -146,6 +148,41 @@ def _make_persistent_map(
     pmap.offset_x = offset_x
     pmap.offset_y = offset_y
     return pmap
+
+
+def _make_jdm_map_data(map_id: str) -> dict:
+    """Build raw persistent-map geometry for the JDM floor-plan renderer."""
+    return {
+        "id": map_id,
+        "orientation": 0,
+        "dimensions": {
+            "width": 4,
+            "height": 4,
+            "resolution": 0.1,
+            "offsetX": -0.2,
+            "offsetY": -0.2,
+        },
+        "zones": [
+            {
+                "presentation": [
+                    {
+                        "start": {"x": -0.1, "y": 0.0},
+                        "end": {"x": 0.1, "y": 0.0},
+                        "type": 0,
+                    }
+                ]
+            }
+        ],
+        "dockLocation": {"x": 0.0, "y": 0.0, "angle": 0},
+    }
+
+
+def _make_map_metadata(map_id: str, *, is_current: bool = False) -> MagicMock:
+    """Build persistent-map metadata with an explicit current-map flag."""
+    metadata = MagicMock()
+    metadata.id = map_id
+    metadata.is_current_map = is_current
+    return metadata
 
 
 # ---------------------------------------------------------------------------
@@ -289,8 +326,8 @@ class TestFetchPersistMap:
 
         fresh_cache = TTLCache(3600)
         stale_pmap = MagicMock()
-        # Manually inject an expired entry: timestamp = 0 (always expired)
-        fresh_cache._store["VS9-GB-HJA0000A:pmap-99"] = (0.0, stale_pmap)
+        fresh_cache.set("VS9-GB-HJA0000A:pmap-99", stale_pmap)
+        fresh_cache.expire("VS9-GB-HJA0000A:pmap-99")
 
         @asynccontextmanager
         async def null_client():
@@ -336,7 +373,8 @@ class TestFetchPersistMap:
 
         fresh_cache = TTLCache(3600)
         stale_pmap = MagicMock()
-        fresh_cache._store["VS9-GB-HJA0000A:pmap-99"] = (0.0, stale_pmap)
+        fresh_cache.set("VS9-GB-HJA0000A:pmap-99", stale_pmap)
+        fresh_cache.expire("VS9-GB-HJA0000A:pmap-99")
 
         fake_client = AsyncMock()
         fake_client.get_persistent_map = AsyncMock(
@@ -353,6 +391,36 @@ class TestFetchPersistMap:
             result = await image_module._fetch_persist_map(mock_coordinator, "pmap-99")
 
         assert result is stale_pmap
+
+    @pytest.mark.asyncio
+    async def test_api_error_rejects_stale_map_when_disallowed(self, mock_coordinator):
+        """Identity-sensitive map fetches do not use geometry from stale cache."""
+        from libdyson_rest.exceptions import DysonAPIError
+
+        from custom_components.hass_dyson.coordinator import TTLCache
+
+        fresh_cache = TTLCache(3600)
+        fresh_cache.set(
+            "VS9-GB-HJA0000A:pmap-99",
+            _make_persistent_map(pmap_id="pmap-99"),
+        )
+        fresh_cache.expire("VS9-GB-HJA0000A:pmap-99")
+        fake_client = AsyncMock()
+        fake_client.get_persistent_map = AsyncMock(
+            side_effect=DysonAPIError("cloud unavailable")
+        )
+
+        @asynccontextmanager
+        async def make_client():
+            yield fake_client
+
+        mock_coordinator.async_cloud_client = make_client
+        with patch.object(image_module, "_persist_map_cache", fresh_cache):
+            result = await image_module._fetch_persist_map(
+                mock_coordinator, "pmap-99", allow_stale=False
+            )
+
+        assert result is None
 
     @pytest.mark.asyncio
     async def test_fetches_and_caches_new_entry(self, mock_coordinator):
@@ -1028,6 +1096,96 @@ class TestRenderV2FloorPlanPng:
         result = _render_v2_floor_plan_png(data)
         assert result is not None
         assert result[:4] == b"\x89PNG"
+
+
+@pytest.mark.parametrize("orientation", [0, 90, 180, 270])
+def test_floor_plan_transform_matches_rendered_landmark(orientation):
+    """The affine transform lands on an actual rendered wall at every rotation."""
+    data = {
+        "dimensions": {
+            "width": 8,
+            "height": 6,
+            "resolution": 1,
+            "offsetX": -2,
+            "offsetY": -3,
+        },
+        "orientation": orientation,
+        "zones": [
+            {
+                "presentation": [
+                    {
+                        "start": {"x": 0, "y": -2},
+                        "end": {"x": 1, "y": -2},
+                        "type": 0,
+                    }
+                ]
+            }
+        ],
+    }
+    png = _render_v2_floor_plan_png(data, rotation_deg=orientation)
+    assert png is not None
+    transform = _floor_plan_transform(data, png)
+    assert transform is not None
+    assert transform["image_sha256"] == hashlib.sha256(png).hexdigest()
+    a, b, c, d, e, f = transform["world_to_image"]
+    x, y = 0, -2
+    px, py = round(a * x + b * y + c), round(d * x + e * y + f)
+    img = Image.open(io.BytesIO(png))
+    assert img.size == (transform["image_width"], transform["image_height"])
+    assert img.getpixel((px + 10, py + 10))[:3] == (40, 40, 40)
+    if orientation == 0:
+        assert px == pytest.approx(
+            (x - transform["min_x"]) * transform["pixels_per_metre"]
+        )
+        assert py == pytest.approx(
+            (transform["max_y"] - y) * transform["pixels_per_metre"]
+        )
+    else:
+        assert "pixels_per_metre" not in transform
+
+
+def test_floor_plan_calibration_rejects_missing_resolution():
+    """A rendered fallback without a known scale cannot be calibrated."""
+    data = {"dimensions": {"width": 8, "height": 6, "offsetX": 0, "offsetY": 0}}
+    assert _floor_plan_transform(data, b"image") is None
+
+
+def test_persistent_map_origin_matches_rendered_landmark():
+    """Persistent-map dimensions.origin produces the same georeferenced image."""
+    data = {
+        "dimensions": {
+            "width": 8,
+            "height": 6,
+            "resolution": 1,
+            "origin": {"x": -2, "y": -3},
+        },
+        "orientation": 0,
+        "zones": [
+            {
+                "presentation": [
+                    {
+                        "start": {"x": 0, "y": -2},
+                        "end": {"x": 1, "y": -2},
+                        "type": 0,
+                    }
+                ]
+            }
+        ],
+    }
+
+    png = _render_v2_floor_plan_png(data)
+    assert png is not None
+    transform = _floor_plan_transform(data, png)
+    assert transform is not None
+    a, b, c, d, e, f = transform["world_to_image"]
+    px, py = round(a * 0 + b * -2 + c), round(d * 0 + e * -2 + f)
+    assert Image.open(io.BytesIO(png)).getpixel((px + 10, py + 10))[:3] == (
+        40,
+        40,
+        40,
+    )
+    assert transform["min_x"] == -2
+    assert transform["max_y"] == 2
 
 
 class TestRenderV2MapPng:
@@ -1835,6 +1993,103 @@ class TestDysonFloorPlanImage:
         assert entity._render_cache_key is None
         assert entity._cached_png is None
 
+    def test_calibration_only_for_matching_map_and_image(self, mock_coordinator):
+        """Do not publish calibration for stale maps or different image bytes."""
+        entity = self._make_entity(mock_coordinator)
+        mock_coordinator.device.mqtt_prefix = "RB05"
+        mock_coordinator.device.robot_current_map_id = "123"
+        mock_coordinator.device.robot_session_active = True
+        entity._cached_png = b"image"
+        entity._map_transform = {
+            "map_id": "123",
+            "orientation": 0,
+            "image_sha256": hashlib.sha256(b"image").hexdigest(),
+        }
+        entity._map_transform_started = entity._map_invalidated_at + 1
+        entity._map_transform_source = "robot"
+        assert entity.extra_state_attributes["map_calibration"]["map_id"] == "123"
+        mock_coordinator.device.robot_current_map_id = "456"
+        assert entity.extra_state_attributes == {}
+        mock_coordinator.device.robot_current_map_id = "123"
+        entity._cached_png = b"new image"
+        assert entity.extra_state_attributes == {}
+
+    def test_map_manifest_change_clears_calibration(self, mock_coordinator):
+        """A map change invalidates calibration and requests fresh map metadata."""
+        entity = self._make_entity(mock_coordinator)
+        entity.async_write_ha_state = MagicMock()
+        entity.async_schedule_update_ha_state = MagicMock()
+        entity._manifest_listener_active = True
+        entity._map_transform = {"map_id": "123"}
+        entity._invalidate_map_transform()
+        assert entity._map_transform is None
+        assert entity._map_invalidated_at is not None
+        assert entity._active_map_metadata_refresh_required is True
+        entity.async_write_ha_state.assert_called_once()
+        entity.async_schedule_update_ha_state.assert_called_once_with(
+            force_refresh=True
+        )
+
+    @pytest.mark.asyncio
+    async def test_robot_map_id_change_schedules_immediate_floor_plan_refresh(
+        self, mock_coordinator
+    ):
+        """A changed MQTT map ID invalidates and immediately refreshes the floor plan."""
+        entity = self._make_entity(mock_coordinator)
+        device = mock_coordinator.device
+        device.mqtt_prefix = "RB05"
+        device.robot_current_map_id = "map-upstairs"
+        entity.async_on_remove = MagicMock()
+        entity.async_write_ha_state = MagicMock()
+        entity.async_schedule_update_ha_state = MagicMock()
+        entity.hass.loop.call_soon_threadsafe.side_effect = lambda callback: callback()
+
+        with patch.object(
+            image_module.DysonEntity, "async_added_to_hass", new_callable=AsyncMock
+        ):
+            await entity.async_added_to_hass()
+
+        on_message = device.add_message_callback.call_args.args[0]
+        device.robot_current_map_id = "map-downstairs"
+        on_message("topic", {"msg": "STATE-CHANGE"})
+
+        assert entity._active_map_metadata_refresh_required is True
+        entity.async_schedule_update_ha_state.assert_called_once_with(
+            force_refresh=True
+        )
+
+    @pytest.mark.asyncio
+    async def test_reconnection_immediately_withholds_calibration(
+        self, mock_coordinator
+    ):
+        """A connection change invalidates old geometry before queued callbacks run."""
+        entity = self._make_entity(mock_coordinator)
+        device = mock_coordinator.device
+        device.mqtt_prefix = "RB05"
+        device.robot_current_map_id = "123"
+        device.robot_session_active = True
+        entity.async_on_remove = MagicMock()
+        with patch.object(
+            image_module.DysonEntity, "async_added_to_hass", new_callable=AsyncMock
+        ):
+            await entity.async_added_to_hass()
+        entity._cached_png = b"image"
+        entity._map_transform = {
+            "map_id": "123",
+            "orientation": 0,
+            "image_sha256": hashlib.sha256(b"image").hexdigest(),
+        }
+        entity._map_invalidated_at = 100
+        entity._map_transform_started = 101
+        entity._map_transform_source = "robot"
+        assert entity.extra_state_attributes
+        on_connection = device.add_connection_callback.call_args.args[0]
+        on_connection()
+        assert entity.extra_state_attributes == {}
+        remove = entity.async_on_remove.call_args.args[0]
+        remove()
+        device.remove_connection_callback.assert_called_once_with(on_connection)
+
     @pytest.mark.asyncio
     async def test_build_returns_none_when_no_cleans(self, mock_coordinator):
         """_build returns None when fetch_clean_maps returns empty list."""
@@ -2001,6 +2256,235 @@ class TestDysonFloorPlanImage:
         mock_fp.assert_awaited_once_with(mock_coordinator, "clean-fp-id")
         assert entity._render_cache_key == ("v2fp", "pmap-2", "clean-fp-id")
         assert entity._cached_png == rendered_png
+
+    @pytest.mark.asyncio
+    async def test_jdm_floor_plan_uses_current_map_without_clean(
+        self, mock_coordinator
+    ):
+        """A cloud-confirmed active map renders and calibrates without clean history."""
+        entity = self._make_entity(mock_coordinator)
+        device = MagicMock()
+        device.mqtt_prefix = "RB05"
+        device.is_connected = True
+        device.robot_session_active = False
+        device.robot_current_map_id = "stale-map"
+        mock_coordinator.device = device
+        metadata = [_make_map_metadata("map-main", is_current=True)]
+        pmap = _make_persistent_map()
+        pmap.id = "map-main"
+        pmap.raw = _make_jdm_map_data("map-main")
+        with (
+            patch.object(
+                image_module,
+                "fetch_clean_maps",
+                AsyncMock(return_value=[]),
+            ) as fetch_clean_maps,
+            patch(
+                "custom_components.hass_dyson.services._fetch_persistent_map_metadata",
+                AsyncMock(return_value=metadata),
+            ) as fetch_metadata,
+            patch.object(
+                image_module, "_fetch_persist_map", AsyncMock(return_value=pmap)
+            ) as fetch_map,
+        ):
+            png = await entity._build()
+        assert png is not None
+        assert entity._map_transform["map_id"] == "map-main"
+        assert entity.extra_state_attributes["map_calibration"]["map_id"] == "map-main"
+        fetch_metadata.assert_awaited_once_with(
+            mock_coordinator, force_refresh=True, allow_stale=False
+        )
+        fetch_map.assert_awaited_once_with(
+            mock_coordinator, "map-main", allow_stale=False
+        )
+        fetch_clean_maps.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_active_map_metadata_refresh_rejects_stale_cache(
+        self, mock_coordinator
+    ):
+        """A failed fresh metadata request cannot authorize a stale current map."""
+        from homeassistant.exceptions import HomeAssistantError
+        from libdyson_rest.exceptions import DysonAPIError
+
+        from custom_components.hass_dyson import services as services_module
+        from custom_components.hass_dyson.coordinator import TTLCache
+
+        cache = TTLCache(3600)
+        cache.set(
+            mock_coordinator.serial_number,
+            [_make_map_metadata("map-old", is_current=True)],
+        )
+        client = AsyncMock()
+        client.get_persistent_map_metadata = AsyncMock(
+            side_effect=DysonAPIError("cloud unavailable")
+        )
+
+        @asynccontextmanager
+        async def make_client():
+            yield client
+
+        mock_coordinator.async_cloud_client = make_client
+        with patch.object(services_module, "_persistent_map_cache", cache):
+            with pytest.raises(HomeAssistantError):
+                await services_module._fetch_persistent_map_metadata(
+                    mock_coordinator,
+                    force_refresh=True,
+                    allow_stale=False,
+                )
+
+        client.get_persistent_map_metadata.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_jdm_map_switch_rebuilds_without_clean(self, mock_coordinator):
+        """A manifest change reloads metadata and renders the new active floor."""
+        entity = self._make_entity(mock_coordinator)
+        device = MagicMock()
+        device.mqtt_prefix = "RB05"
+        device.is_connected = True
+        device.robot_session_active = False
+        device.robot_current_map_id = "map-upstairs"
+        mock_coordinator.device = device
+        metadata = AsyncMock(
+            side_effect=[
+                [_make_map_metadata("map-upstairs", is_current=True)],
+                [_make_map_metadata("map-downstairs", is_current=True)],
+            ]
+        )
+        upstairs = _make_persistent_map()
+        upstairs.id = "map-upstairs"
+        upstairs.raw = _make_jdm_map_data("map-upstairs")
+        downstairs = _make_persistent_map()
+        downstairs.id = "map-downstairs"
+        downstairs.raw = _make_jdm_map_data("map-downstairs")
+        with (
+            patch(
+                "custom_components.hass_dyson.services._fetch_persistent_map_metadata",
+                metadata,
+            ),
+            patch.object(
+                image_module,
+                "_fetch_persist_map",
+                AsyncMock(side_effect=[upstairs, downstairs]),
+            ) as fetch_map,
+            patch.object(
+                image_module, "fetch_clean_maps", AsyncMock(return_value=[])
+            ) as fetch_clean_maps,
+        ):
+            await entity._build()
+            entity._manifest_listener_active = True
+            entity.async_write_ha_state = MagicMock()
+            entity._invalidate_map_transform()
+            png = await entity._build()
+
+        assert png is not None
+        assert entity._map_transform["map_id"] == "map-downstairs"
+        assert entity.extra_state_attributes["map_calibration"]["map_id"] == (
+            "map-downstairs"
+        )
+        assert [call.args[1] for call in fetch_map.await_args_list] == [
+            "map-upstairs",
+            "map-downstairs",
+        ]
+        assert [call.kwargs["force_refresh"] for call in metadata.await_args_list] == [
+            True,
+            True,
+        ]
+        fetch_clean_maps.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_jdm_ambiguous_map_does_not_fall_back_to_clean_history(
+        self, mock_coordinator
+    ):
+        """No unique cloud active map means no image/calibration from history."""
+        entity = self._make_entity(mock_coordinator)
+        device = MagicMock()
+        device.mqtt_prefix = "RB05"
+        device.is_connected = True
+        device.robot_session_active = False
+        mock_coordinator.device = device
+        with (
+            patch(
+                "custom_components.hass_dyson.services._fetch_persistent_map_metadata",
+                AsyncMock(
+                    return_value=[
+                        _make_map_metadata("map-upstairs"),
+                        _make_map_metadata("map-downstairs"),
+                    ]
+                ),
+            ),
+            patch.object(
+                image_module, "fetch_clean_maps", AsyncMock(return_value=[MagicMock()])
+            ) as fetch_clean_maps,
+            patch.object(image_module, "_fetch_persist_map", AsyncMock()) as fetch_map,
+        ):
+            assert await entity._build() is None
+
+        assert entity.extra_state_attributes == {}
+        fetch_clean_maps.assert_not_awaited()
+        fetch_map.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_jdm_active_robot_map_wins_over_cloud_flag(self, mock_coordinator):
+        """During a run, the robot-reported map overrides a different cloud flag."""
+        entity = self._make_entity(mock_coordinator)
+        device = MagicMock()
+        device.mqtt_prefix = "RB05"
+        device.is_connected = True
+        device.robot_session_active = True
+        device.robot_current_map_id = "map-active"
+        mock_coordinator.device = device
+        pmap = _make_persistent_map()
+        pmap.id = "map-active"
+        pmap.raw = _make_jdm_map_data("map-active")
+        with (
+            patch(
+                "custom_components.hass_dyson.services._fetch_persistent_map_metadata",
+                AsyncMock(
+                    return_value=[
+                        _make_map_metadata("map-other", is_current=True),
+                        _make_map_metadata("map-active"),
+                    ]
+                ),
+            ),
+            patch.object(
+                image_module, "_fetch_persist_map", AsyncMock(return_value=pmap)
+            ) as fetch_map,
+        ):
+            png = await entity._build()
+
+        assert png is not None
+        assert entity._map_transform["map_id"] == "map-active"
+        assert entity.extra_state_attributes["map_calibration"]["map_id"] == (
+            "map-active"
+        )
+        fetch_map.assert_awaited_once_with(
+            mock_coordinator, "map-active", allow_stale=False
+        )
+
+    @pytest.mark.asyncio
+    async def test_jdm_missing_robot_map_does_not_use_cloud_map(self, mock_coordinator):
+        """An active robot map absent from metadata blocks cloud-map fallback."""
+        entity = self._make_entity(mock_coordinator)
+        device = MagicMock()
+        device.mqtt_prefix = "RB05"
+        device.is_connected = True
+        device.robot_session_active = True
+        device.robot_current_map_id = "missing-map"
+        mock_coordinator.device = device
+        with (
+            patch(
+                "custom_components.hass_dyson.services._fetch_persistent_map_metadata",
+                AsyncMock(
+                    return_value=[_make_map_metadata("map-other", is_current=True)]
+                ),
+            ),
+            patch.object(image_module, "_fetch_persist_map", AsyncMock()) as fetch_map,
+        ):
+            assert await entity._build() is None
+
+        assert entity.extra_state_attributes == {}
+        fetch_map.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_build_v2_floor_plan_via_map_visualizer(self, mock_coordinator):

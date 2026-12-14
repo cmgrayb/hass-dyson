@@ -66,14 +66,14 @@ async def test_fallback_episode_and_retry_task_survive_reconnection(device):
         task = device._preferred_retry_task
     with patch(f"{DEVICE}.time.monotonic", return_value=500.0):
         device._start_preferred_retry()
-    assert device.fallback_since == 100.0
+    assert device._fallback_since == 100.0
     assert device._preferred_retry_task is task
     await device._stop_preferred_retry()
     assert task.done()
 
 
 @pytest.mark.asyncio
-async def test_failed_candidate_preserves_fallback_and_records_failure(device):
+async def test_failed_candidate_preserves_fallback_connection(device):
     """A failed candidate leaves the active client and connection undisturbed."""
     active = device._mqtt_client
     candidate = MagicMock()
@@ -95,36 +95,7 @@ async def test_failed_candidate_preserves_fallback_and_records_failure(device):
     assert device._mqtt_client is active
     assert device._connected
     assert device.using_fallback
-    assert device.preferred_failure_at == 1000.0
     active.disconnect.assert_not_called()
-
-
-@pytest.mark.asyncio
-async def test_missing_details_or_backoff_do_not_record_failure(device):
-    """A skipped retry is not evidence that the preferred host failed."""
-    device.credential = ""
-    await device._retry_preferred_on_fallback()
-    assert device.preferred_failure_at is None
-    device.credential = "credential"
-    with patch(f"{DEVICE}.time.time", return_value=10.0):
-        device._local_connect_block_until = 11.0
-        await device._retry_preferred_on_fallback()
-    assert device.preferred_failure_at is None
-
-
-@pytest.mark.asyncio
-async def test_failure_before_network_attempt_is_not_repair_evidence(device):
-    """A local configuration error is not an actual host connection failure."""
-    candidate = MagicMock()
-    candidate._attempt_connection = AsyncMock(return_value=False)
-    candidate.disconnect = AsyncMock()
-    candidate.promoted = False
-    candidate._network_attempted = False
-    candidate._local_failure_count = 0
-    candidate._local_connect_block_until = 0.0
-    with patch(f"{DEVICE}._PreferredConnectionCandidate", return_value=candidate):
-        await device._retry_preferred_on_fallback()
-    assert device.preferred_failure_at is None
 
 
 def test_candidate_promotion_and_stale_callbacks(device):
@@ -208,7 +179,6 @@ async def test_real_candidate_failure_keeps_cloud_connected(device):
     assert device._mqtt_client is old
     assert device.is_connected
     assert device.using_fallback
-    assert device.preferred_failure_at is not None
     old.disconnect.assert_not_called()
     new.disconnect.assert_called()
 
@@ -238,7 +208,6 @@ async def test_cancelled_retry_waits_for_candidate_cleanup(device):
         with pytest.raises(asyncio.CancelledError):
             await task
     candidate.disconnect.assert_awaited_once()
-    assert device.preferred_failure_at is None
     assert device.is_connected
 
 

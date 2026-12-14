@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "hass-dyson"
-version = "0.40.1"
+version = "0.41.0-beta.9"
 description = "Home Assistant Dyson integration focusing on device capabilities and connection information"
 readme = "README.md"
 license = {file = "LICENSE"}
@@ -30,9 +30,9 @@ classifiers = [
 requires-python = ">=3.14.2"
 dependencies = [
     "cryptography>=50.0.0",
-    "libdyson-rest==0.17.2",
+    "libdyson-rest==0.18.0b1",
     "paho-mqtt>=2.2.0",
-    "homeassistant==2026.12.0",
+    "homeassistant==2026.12.2",
 ]
 
 [project.optional-dependencies]

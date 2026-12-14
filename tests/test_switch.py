@@ -24,6 +24,42 @@ class TestSwitchPlatformSetup:
     """Test switch platform setup using pure pytest."""
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("capabilities", "product_state", "expected"),
+        [
+            ([], {"rhtm": "OFF"}, True),
+            (["EnvironmentalData"], {"rhtm": "ON"}, True),
+            (["EnvironmentalData"], {}, False),
+            ([], {}, False),
+        ],
+    )
+    async def test_continuous_monitoring_requires_product_state_key(
+        self,
+        pure_mock_hass,
+        pure_mock_config_entry,
+        pure_mock_coordinator,
+        capabilities,
+        product_state,
+        expected,
+    ):
+        """Create the switch based on rhtm, independently of capabilities."""
+        pure_mock_hass.data[DOMAIN] = {
+            pure_mock_config_entry.entry_id: pure_mock_coordinator
+        }
+        pure_mock_coordinator.device_capabilities = capabilities
+        pure_mock_coordinator.data = {"product-state": product_state}
+        mock_add_entities = MagicMock()
+
+        await async_setup_entry(
+            pure_mock_hass, pure_mock_config_entry, mock_add_entities
+        )
+
+        entities = mock_add_entities.call_args[0][0]
+        assert sum(
+            isinstance(entity, DysonContinuousMonitoringSwitch) for entity in entities
+        ) == int(expected)
+
+    @pytest.mark.asyncio
     async def test_async_setup_entry_creates_switches(
         self, pure_mock_hass, pure_mock_config_entry, pure_mock_coordinator
     ):

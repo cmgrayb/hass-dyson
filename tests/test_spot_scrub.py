@@ -14,7 +14,9 @@ from custom_components.hass_dyson.device_utils import uses_jdm_commands
 from custom_components.hass_dyson.select import async_setup_entry
 from custom_components.hass_dyson.services import (
     SERVICE_SET_ROOM_CLEANING_MODES_SCHEMA,
+    SERVICE_START_TARGET_CLEAN_SCHEMA,
     _handle_set_room_cleaning_modes,
+    _handle_start_target_clean,
 )
 from custom_components.hass_dyson.spot_scrub import (
     MODE_CODES,
@@ -725,16 +727,9 @@ def test_room_plan_fills_dropped_rooms_and_wins_before_start(preferences):
 
 
 @pytest.mark.asyncio
-async def test_robot_start_clean_arms_rows_first():
+async def test_robot_start_clean_arms_rows_first(device):
     """START goes out only after the room rows are written again."""
-    from unittest.mock import AsyncMock, MagicMock, patch
-
-    from custom_components.hass_dyson.device import DysonDevice
-
-    device = MagicMock()
-    device.is_connected = True
     device._send_robot_command = AsyncMock()
-    device._get_command_timestamp = MagicMock(return_value="t")
     order = []
     device._send_robot_command.side_effect = lambda *_: order.append("start")
 
@@ -749,8 +744,316 @@ async def test_robot_start_clean_arms_rows_first():
         ),
         patch("custom_components.hass_dyson.spot_scrub.arm_room_preferences", arm),
     ):
-        await DysonDevice.robot_start_clean(device, cleaning_mode="global")
+        await device.robot_start_clean(cleaning_mode="global")
     assert order == ["arm", "start"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model", ["RB05", "RB07"])
+async def test_target_clean_sends_rectangle_without_room_preferences(model):
+    """Target settings are local to the target, not room preference writes."""
+    device = MagicMock(
+        mqtt_prefix=model,
+        is_connected=True,
+        connection_status="Cloud",
+        robot_state="INACTIVE_CHARGED",
+        robot_dock_state="IDLE",
+        robot_action_required_faults=[],
+        robot_clean_id=None,
+        robot_session_active=False,
+    )
+    device.send_jdm_command = AsyncMock(
+        return_value={"map_list": [{"id": 123, "cur": True}]}
+    )
+    device.robot_start_clean = AsyncMock()
+    coordinator = MagicMock(device=device)
+    store = MagicMock(lock=asyncio.Lock(), target_start_pending=False)
+    call = MagicMock(
+        data=SERVICE_START_TARGET_CLEAN_SCHEMA(
+            {"device_id": "device", "map_id": "123", "rectangle": [-1, 2, 3, 4]}
+        )
+    )
+    with (
+        patch(
+            "custom_components.hass_dyson.services._get_coordinator_from_device_id",
+            AsyncMock(return_value=coordinator),
+        ),
+        patch(
+            "custom_components.hass_dyson.services.get_room_store", return_value=store
+        ),
+    ):
+        await _handle_start_target_clean(MagicMock(), call)
+    programme = device.robot_start_clean.await_args.kwargs["cleaning_programme"]
+    assert programme["spotZones"] == [
+        {
+            "id": "1",
+            "points": [
+                {"x": -1, "y": 2},
+                {"x": -1, "y": 4},
+                {"x": 3, "y": 4},
+                {"x": 3, "y": 2},
+            ],
+        }
+    ]
+    assert programme["defaultSpotZoneSettings"]["cleanType"] == "vacuum"
+    assert all(
+        call.args[0] == "service.get_map_list"
+        for call in device.send_jdm_command.await_args_list
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("dock_state", "map_id", "cancel_fails", "error"),
+    [
+        ("IDLE", 456, False, ServiceValidationError),
+        ("WASHING_MOP", 123, False, HomeAssistantError),
+        ("DRYING_MOP", 123, True, HomeAssistantError),
+    ],
+)
+async def test_target_clean_rejects_unsafe_start(
+    dock_state, map_id, cancel_fails, error
+):
+    """Wrong maps, dock work and drying-cancel failure never send START."""
+    device = MagicMock(
+        mqtt_prefix="RB05",
+        is_connected=True,
+        connection_status="Cloud",
+        robot_state="INACTIVE_CHARGED",
+        robot_dock_state=dock_state,
+        robot_action_required_faults=[],
+        robot_clean_id=None,
+        robot_session_active=False,
+    )
+    device.send_jdm_command = AsyncMock(
+        return_value={"map_list": [{"id": map_id, "cur": True}]}
+    )
+    device.robot_start_clean = AsyncMock()
+    device.robot_cancel_drying = AsyncMock(
+        side_effect=RuntimeError("cancel failed") if cancel_fails else None
+    )
+    call = MagicMock(
+        data=SERVICE_START_TARGET_CLEAN_SCHEMA(
+            {"device_id": "device", "map_id": "123", "rectangle": [0, 0, 1, 1]}
+        )
+    )
+    with (
+        patch(
+            "custom_components.hass_dyson.services._get_coordinator_from_device_id",
+            AsyncMock(return_value=MagicMock(device=device)),
+        ),
+        patch(
+            "custom_components.hass_dyson.services.get_room_store",
+            return_value=MagicMock(lock=asyncio.Lock(), target_start_pending=False),
+        ),
+        pytest.raises(error),
+    ):
+        await _handle_start_target_clean(MagicMock(), call)
+    device.robot_start_clean.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_target_clean_cancels_drying_before_start():
+    """Drying is cancelled and the active map rechecked before a target start."""
+    device = MagicMock(
+        mqtt_prefix="RB05",
+        is_connected=True,
+        connection_status="Cloud",
+        robot_state="INACTIVE_CHARGED",
+        robot_dock_state="DRYING_MOP",
+        robot_action_required_faults=[],
+        robot_clean_id=None,
+        robot_session_active=False,
+    )
+    device.send_jdm_command = AsyncMock(
+        return_value={"map_list": [{"id": 123, "cur": True}]}
+    )
+    device.robot_cancel_drying = AsyncMock()
+    device.robot_start_clean = AsyncMock()
+    call = MagicMock(
+        data=SERVICE_START_TARGET_CLEAN_SCHEMA(
+            {"device_id": "device", "map_id": 123, "rectangle": [0, 0, 1, 1]}
+        )
+    )
+    with (
+        patch(
+            "custom_components.hass_dyson.services._get_coordinator_from_device_id",
+            AsyncMock(return_value=MagicMock(device=device)),
+        ),
+        patch(
+            "custom_components.hass_dyson.services.get_room_store",
+            return_value=MagicMock(lock=asyncio.Lock(), target_start_pending=False),
+        ),
+    ):
+        await _handle_start_target_clean(MagicMock(), call)
+    device.robot_cancel_drying.assert_awaited_once()
+    assert device.send_jdm_command.await_count == 2
+    device.robot_start_clean.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_target_clean_requires_cloud_connection():
+    """The cloud-translated target command is not sent over unverified local MQTT."""
+    device = MagicMock(
+        mqtt_prefix="RB05",
+        is_connected=True,
+        connection_status="Local",
+        robot_state="INACTIVE_CHARGED",
+        robot_dock_state="IDLE",
+        robot_action_required_faults=[],
+    )
+    device.robot_start_clean = AsyncMock()
+    call = MagicMock(
+        data=SERVICE_START_TARGET_CLEAN_SCHEMA(
+            {"device_id": "device", "map_id": 123, "rectangle": [0, 0, 1, 1]}
+        )
+    )
+    with (
+        patch(
+            "custom_components.hass_dyson.services._get_coordinator_from_device_id",
+            AsyncMock(return_value=MagicMock(device=device)),
+        ),
+        patch(
+            "custom_components.hass_dyson.services.get_room_store",
+            return_value=MagicMock(lock=asyncio.Lock(), target_start_pending=False),
+        ),
+        pytest.raises(HomeAssistantError, match="cloud connection"),
+    ):
+        await _handle_start_target_clean(MagicMock(), call)
+    device.robot_start_clean.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_drying_cancel_reports_failed_publish(device):
+    """A failed MQTT publish does not look like a successful drying cancellation."""
+    device._mqtt_client.publish.return_value.is_published.return_value = False
+    with pytest.raises(RuntimeError, match="not published"):
+        await device.robot_cancel_drying()
+
+
+@pytest.mark.asyncio
+async def test_target_start_rejects_duplicate_until_session_observed(device):
+    """Target and normal starts cannot overlap an unconfirmed or active job."""
+    device._state_data = {"cleanId": "old"}
+    device._send_robot_command = AsyncMock()
+    await device.robot_start_clean(cleaning_mode="spotZoneConfigured")
+    with pytest.raises(RuntimeError, match="previous robot start"):
+        await device.robot_start_clean(cleaning_mode="global")
+    device._state_data["cleanId"] = "new"
+    device._robot_session_active = True
+    with pytest.raises(RuntimeError, match="active cleaning session"):
+        await device.robot_start_clean(cleaning_mode="spotZoneConfigured")
+    device._robot_session_active = False
+    await device.robot_start_clean(cleaning_mode="spotZoneConfigured")
+    assert device._send_robot_command.await_count == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("first_mode", "second_mode"),
+    [("spotZoneConfigured", "global"), ("global", "spotZoneConfigured")],
+)
+async def test_concurrent_starts_are_serialized(device, first_mode, second_mode):
+    """Only one start is sent when different start paths overlap."""
+    sending = asyncio.Event()
+    release = asyncio.Event()
+
+    async def send(_command):
+        sending.set()
+        await release.wait()
+
+    device._send_robot_command = AsyncMock(side_effect=send)
+    with patch(
+        "custom_components.hass_dyson.spot_scrub.arm_room_preferences",
+        new_callable=AsyncMock,
+    ):
+        first = asyncio.create_task(device.robot_start_clean(cleaning_mode=first_mode))
+        await sending.wait()
+        second = asyncio.create_task(
+            device.robot_start_clean(cleaning_mode=second_mode)
+        )
+        await asyncio.sleep(0)
+        release.set()
+        await first
+        with pytest.raises(RuntimeError, match="previous robot start"):
+            await second
+    device._send_robot_command.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_observed_session_clears_pending_without_clean_id(device):
+    """An observed completed job permits another start even without a clean ID."""
+    device._send_robot_command = AsyncMock()
+    await device.robot_start_clean(cleaning_mode="spotZoneConfigured")
+    device._update_robot_session("SPOT_CLEANING_RUNNING")
+    device._update_robot_session("FULL_CLEAN_FINISHED")
+    await device.robot_start_clean(cleaning_mode="spotZoneConfigured")
+    assert device._send_robot_command.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_target_mode_telemetry_controls_pause_and_clears_after_session(device):
+    """External target telemetry survives pause but not the next session."""
+    device._send_robot_command = AsyncMock()
+    device._current_connection_type = "Cloud"
+    device._handle_current_state(
+        {"state": "SPOT_CLEANING_RUNNING", "currentCleaningMode": "spotZoneConfigured"},
+        "status",
+    )
+    device._handle_state_change({"newstate": "FULL_CLEAN_PAUSED"})
+    await device.robot_resume()
+    assert device._send_robot_command.await_args.args[0]["cleaningMode"] == (
+        "spotZoneConfigured"
+    )
+    device._handle_state_change({"newstate": "FULL_CLEAN_FINISHED"})
+    device._handle_state_change({"newstate": "FULL_CLEAN_RUNNING"})
+    with pytest.raises(RuntimeError, match="not known"):
+        await device.robot_pause()
+    device._send_robot_command.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_target_clean_does_not_arm_room_settings(device):
+    """Target START does not write persistent room preferences."""
+    device._send_robot_command = AsyncMock()
+    with patch(
+        "custom_components.hass_dyson.spot_scrub.arm_room_preferences",
+        new_callable=AsyncMock,
+    ) as arm:
+        await device.robot_start_clean(
+            cleaning_mode="spotZoneConfigured", cleaning_programme={}
+        )
+    arm.assert_not_awaited()
+    assert device._send_robot_command.await_args.args[0]["mode-reason"] == "RAPP"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["robot_pause", "robot_resume"])
+async def test_target_session_control_includes_cleaning_mode(method):
+    """Target pause and resume identify the target clean to Dyson."""
+    device = MagicMock(
+        mqtt_prefix="RB05",
+        is_connected=True,
+        robot_current_cleaning_mode="spotZoneConfigured",
+        connection_status="Cloud",
+    )
+    device._send_robot_command = AsyncMock()
+    await getattr(DysonDevice, method)(device)
+    assert device._send_robot_command.await_args.args[0]["cleaningMode"] == (
+        "spotZoneConfigured"
+    )
+
+
+@pytest.mark.parametrize(
+    "rectangle",
+    [[0, 0, 0, 1], [1, 0, 0, 1], [0, 0, float("nan"), 1], [True, 0, 1, 1]],
+)
+def test_target_rectangle_rejects_invalid_values(rectangle):
+    """Invalid or unsafe geometry cannot become a robot command."""
+    from custom_components.hass_dyson.spot_scrub import target_rectangle_points
+
+    with pytest.raises(ValueError):
+        target_rectangle_points(rectangle)
 
 
 @pytest.mark.asyncio

@@ -158,6 +158,59 @@ After replacing a HEPA filter, carbon filter, or both, use this action to reset 
 
 Ensure the device accurately tracks filter usage and provides correct replacement notifications.
 
+## Start Target Clean Action
+
+Start one rectangle on the active map of a Spot+Scrub robot. The rectangle is
+`[x_min, y_min, x_max, y_max]` in robot metres, not image pixels. This is
+different from `start_zone_clean`, which selects named rooms.
+
+```yaml
+action: hass_dyson.start_target_clean
+data:
+  device_id: "<device ID>"
+  map_id: "<active map ID>"
+  rectangle: [-1.2, 0.3, 0.6, 1.5]
+  cleaning_mode: vacuumAndMop
+  vacuum_power: auto
+  water_level: low
+  mop_passes: 1
+  dry_passes: 1
+```
+
+The mode may be `vacuum`, `vacuumAndMop`, `mop`, or `vacuumThenMop`; its
+default is `vacuum`. Power defaults to `auto`, water to `low`, and both pass
+counts to 1. A `mop_passes` value of 2 repeats the clean; `dry_passes: 2` did
+not produce a second vacuum pass in the reference RB05 hardware tests. Target
+settings do not change saved room preferences.
+
+The robot must have an active cloud connection, report a ready state, and the
+action verifies the active map. Dyson's cloud translates the target command;
+local-only target cleaning has not been verified.
+Starting while drying requests cancellation of drying first; washing blocks the
+start. After a start is sent, another Spot+Scrub start is blocked until robot
+telemetry confirms a new session. If confirmation never arrives, reload the
+integration after checking the robot before trying again. A sent command is not
+confirmation that cleaning began.
+
+The floor-plan image can expose `map_calibration` for an unrotated locally
+rendered image. Rotated images expose `map_transform` instead: its six
+`world_to_image` values describe `x_pixel = a*x + b*y + c` and
+`y_pixel = d*x + e*y + f`. Both include map ID, image dimensions and a SHA-256
+fingerprint. Calibration is withheld for an unknown or mismatched reported map
+and for images without a verified transform. For Spot+Scrub/JDM devices, the
+floor plan and transform are rendered from the confirmed active persistent map,
+so a reconnect or map switch does not require starting another clean.
+Calibration remains unavailable when the robot does not report an active map
+and the cloud does not identify exactly one current map. A card must verify the
+image hash, map and readiness and support the relevant transform; the planner
+card's hass-dyson adapter requires a separate update.
+
+A valid rectangle does not guarantee that the area is reachable or free of
+obstacles. Floor plans use the active persistent map, but the available API
+does not provide a map revision to confirm its geometry. Supervise the first
+run, re-create targets after remapping, and check the robot's current map
+before replaying a saved action. Hardware validation of RB07 is still needed.
+
 ## Set Room Cleaning Modes Action
 
 ### Description
@@ -213,17 +266,22 @@ Parameters:
 3. Days: any of "mon", "tue", "wed", "thu", "fri", "sat", "sun" (full day names also work). Required for a new schedule.
 4. Time: local start time. Required for a new schedule.
 5. Enabled: whether the schedule is switched on. New schedules default to on.
-6. Room Modes: optional per-room settings for this schedule, in the same form as the Set Room Cleaning Modes Action. Rooms not listed use the robot's current settings.
+6. Rooms: optional non-empty ordered list of room IDs or names. The requested order is written to the schedule, but the robot's physical cleaning order has not yet been verified.
+7. Room Modes: optional per-room settings for this schedule, in the same form as the Set Room Cleaning Modes Action.
 
-Changing days, time, or enabled state preserves the schedule's room preferences. Supplying Room Modes rebuilds those preferences from the robot's current settings, including its current room selection. New schedules also inherit the robot's current room selection; this action cannot select rooms explicitly.
+New schedules inherit the robot's current room settings and, if Rooms is omitted, its current room selection. For existing schedules, omitted room selection and unspecified room settings are preserved, including when changing Room Modes. An explicit empty list, unknown or ambiguous room names, unknown IDs, and duplicate references to a room are rejected. Numeric IDs take precedence over names consisting entirely of digits when they match an ID.
 
-The action returns the schedule (`schedule_id`, `enabled`, `days`, `time`, `repeat`, `rooms`, `room_ids`, `room_selection_complete`). `rooms` and `room_ids` contain selected room names and their corresponding integer IDs in payload order; that order is not a verified cleaning order. `room_selection_complete` is false when the room selection cannot be fully interpreted, so the lists may be partial or empty. An empty list with `room_selection_complete: true` means no rooms are selected.
+Room-related changes are rejected if Home Assistant knows its schedule copy is out of sync, or if the schedule's map, room rows, or UV settings cannot be safely matched to the current map. Resynchronize the schedule or check the current map before trying again.
+
+The action returns the schedule (`schedule_id`, `enabled`, `days`, `time`, `repeat`, `rooms`, `room_ids`, `room_selection_complete`, `map_id`). `rooms` and `room_ids` contain selected room names and their corresponding integer IDs in payload order; that order is not a verified cleaning order. `room_selection_complete` is false when the room selection cannot be fully interpreted, so the lists may be partial or empty. An empty list with `room_selection_complete: true` means no rooms are selected.
 
 Each schedule also gets a switch entity to turn it on or off, the robot's Schedules sensor lists every schedule, and the Schedule calendar shows the enabled ones. The sensor and switch expose the same selection fields as the action response. The calendar displays selected names and indicates when the list is incomplete or unknown.
 
-The same selection interpretation is used for RB05 and RB07; selection-specific capture evidence is currently from RB05.
+The same selection interpretation is used for JDM robots; selection-specific capture evidence is currently from RB05. Explicit selection writes and their physical execution have not yet been verified on a robot. A successful action confirms that the robot accepted the command, not that its full schedule or cleaning order was independently read back.
 
 Home Assistant keeps its own copy of the schedules: the robot only reports a summary (count and checksum). Schedules created or changed in MyDyson while Home Assistant is connected are picked up automatically. If one was changed while Home Assistant was not running, a repair issue appears and the Schedules sensor's `in_sync` attribute turns false; switching that schedule off and on again in MyDyson resyncs it.
+
+The robot summarizes only the schedules of its active map, so Home Assistant compares each map separately: `in_sync` (and the repair issue) describes the active map, reported as the Schedules sensor's `active_map_id`, and schedules on other maps are kept untouched. Every schedule carries its `map_id` so cards can filter by map.
 
 Room-selection completeness describes the stored order's format; it does not mean that Home Assistant's copy is in sync with the robot.
 
@@ -241,6 +299,7 @@ data:
   device_id: <robot device id>
   days: [mon, tue, wed, thu, fri]
   time: "08:15"
+  rooms: [Kitchen, "10"]
   room_modes:
     Kitchen: vacuum_then_mop
 response_variable: schedule

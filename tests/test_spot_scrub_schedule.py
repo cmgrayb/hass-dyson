@@ -165,6 +165,7 @@ def manager(robot):
 async def live(manager):
     """Manager whose Paho-thread callbacks run on the test loop."""
     manager.hass.loop = asyncio.get_running_loop()
+    manager.active_map_id = 123
     return manager
 
 
@@ -235,6 +236,7 @@ def test_describe_order():
         "rooms": ["Room A"],
         "room_ids": [1],
         "room_selection_complete": True,
+        "map_id": 123,
     }
 
 
@@ -435,7 +437,7 @@ async def test_create_disabled_schedule(manager, robot):
     order = await manager.async_set_schedule(
         days=["sun"], hour=10, minute=0, enabled=False
     )
-    method, params = robot.sent[-2]
+    method, params = robot.sent[-3]
     assert method == ss.ADD_ORDER
     assert list(params) == list(ss.ORDER_KEYS)
     assert params == order
@@ -474,6 +476,121 @@ async def test_edit_keeps_unlisted_fields(manager, robot):
         7171834, room_modes={"Room B": "mop_only"}
     )
     assert edited["room_preference"][1][3] == 2
+
+
+async def test_create_with_ordered_room_selection(manager, robot):
+    robot.preferences["room"].append([3, "Room C", 2, 1, 0, 0, 0, 0, 1, 0, 3, 0])
+    robot.preferences["uv_switch"] = [[1, 1], [2, 0], [3, 1]]
+    before = copy.deepcopy(robot.preferences)
+    order = await manager.async_set_schedule(
+        days=["sun"], hour=10, minute=0, rooms=["room b", "1"]
+    )
+    assert [row[0] for row in order["room_preference"]] == [2, 1, 3]
+    assert [row[8] for row in order["room_preference"]] == [1, 1, 0]
+    assert [row[10] for row in order["room_preference"]] == [1, 2, 3]
+    assert order["room_count"] == 3
+    assert order["uv_switch"] == [[2, 0], [1, 1], [3, 1]]
+    assert ss.describe_order(order)["room_ids"] == [2, 1]
+    assert robot.preferences == before
+
+
+async def test_edit_rooms_and_modes_preserves_schedule_settings(manager, robot):
+    original = app_order()
+    original["room_preference"][0][5] = 2
+    original["room_preference"][1][4] = 1
+    original["uv_switch"] = [[1, 1], [2, 0]]
+    original["extra"] = {"unchanged": True}
+    manager.orders[original["id"]] = copy.deepcopy(original)
+    robot.orders[original["id"]] = copy.deepcopy(original)
+
+    edited = await manager.async_set_schedule(
+        original["id"], rooms=[2], room_modes={"Room B": "mop_only"}
+    )
+    assert [row[0] for row in edited["room_preference"]] == [2, 1]
+    assert [row[8] for row in edited["room_preference"]] == [1, 0]
+    assert [row[10] for row in edited["room_preference"]] == [1, 2]
+    assert edited["room_preference"][0][3:5] == [2, 1]
+    assert edited["room_preference"][1][5] == 2
+    assert edited["uv_switch"] == [[2, 0], [1, 1]]
+    assert edited["extra"] == original["extra"]
+    assert original["room_preference"][0][8] == 1
+
+    mode_only = await manager.async_set_schedule(
+        original["id"], room_modes={"Room A": {"hydration": "low"}}
+    )
+    assert [row[0] for row in mode_only["room_preference"]] == [2, 1]
+    assert [row[8] for row in mode_only["room_preference"]] == [1, 0]
+    assert mode_only["room_preference"][0][3:5] == [2, 1]
+    assert mode_only["room_preference"][1][5] == 0
+
+
+async def test_reordering_disabled_schedule_restores_uv_by_room(manager, robot):
+    original = app_order()
+    original["uv_switch"] = [[1, 1], [2, 0]]
+    manager._apply_add(original)
+    robot.orders[original["id"]] = copy.deepcopy(original)
+    await manager.async_set_schedule(original["id"], enabled=False)
+    disabled = await manager.async_set_schedule(original["id"], rooms=[2])
+    assert disabled["uv_switch"] == [[2, 0], [1, 0]]
+    enabled = await manager.async_set_schedule(original["id"], enabled=True)
+    assert enabled["uv_switch"] == [[2, 0], [1, 1]]
+
+
+async def test_edit_enabled_schedule_preserves_uv_when_all_off(manager, robot):
+    order = app_order()
+    order["uv_switch"] = [[1, 0], [2, 0]]
+    manager.orders[order["id"]] = copy.deepcopy(order)
+    robot.orders[order["id"]] = copy.deepcopy(order)
+    edited = await manager.async_set_schedule(order["id"], rooms=[2])
+    assert edited["uv_switch"] == [[2, 0], [1, 0]]
+
+
+@pytest.mark.parametrize(
+    "rooms", [[], [99], ["missing"], [1, "Room A"], [True], [None]]
+)
+async def test_invalid_room_selection_does_not_write(manager, robot, rooms):
+    with pytest.raises(ValueError):
+        await manager.async_set_schedule(days=["sun"], hour=1, minute=0, rooms=rooms)
+    assert not any(method == ss.ADD_ORDER for method, _ in robot.sent)
+
+
+async def test_ambiguous_room_name_does_not_write(manager, robot):
+    robot.preferences["room"][1][1] = "room a"
+    with pytest.raises(ValueError, match="ambiguous"):
+        await manager.async_set_schedule(
+            days=["sun"], hour=1, minute=0, rooms=["Room A"]
+        )
+    assert not any(method == ss.ADD_ORDER for method, _ in robot.sent)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"map_id": 456},
+        {"room_count": 1},
+        {"is_global": 1},
+        {"room_preference": [[1, "Room A"]]},
+        {"uv_switch": [[1, 1]]},
+    ],
+)
+async def test_unsafe_schedule_room_edits_do_not_write(manager, robot, change):
+    order = {**app_order(), **change}
+    manager.orders[order["id"]] = copy.deepcopy(order)
+    with pytest.raises(ValueError):
+        await manager.async_set_schedule(order["id"], rooms=[1])
+    assert manager.orders[order["id"]] == order
+    assert not any(method == ss.ADD_ORDER for method, _ in robot.sent)
+
+
+async def test_out_of_sync_room_changes_do_not_write(manager, robot):
+    await manager.async_load()
+    order = app_order()
+    manager.orders[order["id"]] = order
+    manager.in_sync = False
+    for changes in ({"rooms": [1]}, {"room_modes": {"Room A": "mop_only"}}):
+        with pytest.raises(ValueError, match="Resynchronize"):
+            await manager.async_set_schedule(order["id"], **changes)
+    assert not any(method == ss.ADD_ORDER for method, _ in robot.sent)
 
 
 async def test_enable_without_known_uv_reads_robot(manager, robot):
@@ -829,6 +946,12 @@ def test_service_schemas():
     ] == ["fri"]
     with pytest.raises(Exception):
         SERVICE_SET_ROBOT_SCHEDULE_SCHEMA({"device_id": "d", "days": ["someday"]})
+    assert SERVICE_SET_ROBOT_SCHEDULE_SCHEMA(
+        {"device_id": "d", "rooms": [1, "Room B"]}
+    )["rooms"] == [1, "Room B"]
+    for rooms in ([], [True], [""], "Room A"):
+        with pytest.raises(Exception):
+            SERVICE_SET_ROBOT_SCHEDULE_SCHEMA({"device_id": "d", "rooms": rooms})
     assert (
         SERVICE_DELETE_ROBOT_SCHEDULE_SCHEMA({"device_id": "d", "schedule_id": "7"})[
             "schedule_id"
@@ -868,6 +991,15 @@ async def test_services(manager, robot):
     assert result["room_ids"] == [1]
     assert result["room_selection_complete"] is True
     schedule_id = result["schedule_id"]
+    result = await _call(
+        _handle_set_robot_schedule,
+        coordinator,
+        manager,
+        schedule_id=schedule_id,
+        rooms=["Room B"],
+    )
+    assert result["rooms"] == ["Room B"]
+    assert result["room_ids"] == [2]
     result = await _call(
         _handle_set_robot_schedule,
         coordinator,
@@ -931,3 +1063,40 @@ async def test_services_refuse_other_devices(manager):
             schedule_id=1,
         )
     assert err.value.translation_key == "jdm_schedule_unsupported"
+
+
+# ---------------------------------------------------------------------------
+# Several maps: the robot summarizes only its active map
+# ---------------------------------------------------------------------------
+
+
+async def test_sync_is_scoped_to_the_active_map(live):
+    live.orders[1] = app_order(order_id=1)
+    live.orders[2] = {**app_order(order_id=2), "map_id": 456}
+    live._apply_summary({"total": 1, "enable": 1, "md5": "a"}, 123)
+    assert live.in_sync is True
+    live._apply_summary({"total": 1, "enable": 1, "md5": "b"}, 456)
+    assert live.in_sync is True
+
+    # Each map keeps its own checksum baseline.
+    live._apply_summary({"total": 1, "enable": 1, "md5": "a"}, 123)
+    assert live.in_sync is True
+    live._apply_summary({"total": 1, "enable": 0, "md5": "c"}, 456)
+    assert live.in_sync is False
+    live._apply_summary({"total": 2, "enable": 1, "md5": "a"}, 123)
+    assert live.in_sync is False
+
+
+async def test_empty_active_map_is_in_sync_with_other_map_schedules(live):
+    live.orders[1] = app_order(order_id=1)
+    live._apply_summary({"total": 0, "enable": 0, "md5": "e"}, 456)
+    assert live.in_sync is True
+
+
+async def test_observed_map_switch_updates_active_map(live, robot):
+    live.hass.async_create_background_task = MagicMock(
+        side_effect=lambda coro, _name: coro.close()
+    )
+    await app_sends(live, ss.SET_CUR_MAP, {"map_id": 456}, msg_id="5")
+    assert live.active_map_id == 456
+    live.hass.async_create_background_task.assert_called_once()
