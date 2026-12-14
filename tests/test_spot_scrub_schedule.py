@@ -165,6 +165,7 @@ def manager(robot):
 async def live(manager):
     """Manager whose Paho-thread callbacks run on the test loop."""
     manager.hass.loop = asyncio.get_running_loop()
+    manager.active_map_id = 123
     return manager
 
 
@@ -235,6 +236,7 @@ def test_describe_order():
         "rooms": ["Room A"],
         "room_ids": [1],
         "room_selection_complete": True,
+        "map_id": 123,
     }
 
 
@@ -435,7 +437,7 @@ async def test_create_disabled_schedule(manager, robot):
     order = await manager.async_set_schedule(
         days=["sun"], hour=10, minute=0, enabled=False
     )
-    method, params = robot.sent[-2]
+    method, params = robot.sent[-3]
     assert method == ss.ADD_ORDER
     assert list(params) == list(ss.ORDER_KEYS)
     assert params == order
@@ -1061,3 +1063,40 @@ async def test_services_refuse_other_devices(manager):
             schedule_id=1,
         )
     assert err.value.translation_key == "jdm_schedule_unsupported"
+
+
+# ---------------------------------------------------------------------------
+# Several maps: the robot summarizes only its active map
+# ---------------------------------------------------------------------------
+
+
+async def test_sync_is_scoped_to_the_active_map(live):
+    live.orders[1] = app_order(order_id=1)
+    live.orders[2] = {**app_order(order_id=2), "map_id": 456}
+    live._apply_summary({"total": 1, "enable": 1, "md5": "a"}, 123)
+    assert live.in_sync is True
+    live._apply_summary({"total": 1, "enable": 1, "md5": "b"}, 456)
+    assert live.in_sync is True
+
+    # Each map keeps its own checksum baseline.
+    live._apply_summary({"total": 1, "enable": 1, "md5": "a"}, 123)
+    assert live.in_sync is True
+    live._apply_summary({"total": 1, "enable": 0, "md5": "c"}, 456)
+    assert live.in_sync is False
+    live._apply_summary({"total": 2, "enable": 1, "md5": "a"}, 123)
+    assert live.in_sync is False
+
+
+async def test_empty_active_map_is_in_sync_with_other_map_schedules(live):
+    live.orders[1] = app_order(order_id=1)
+    live._apply_summary({"total": 0, "enable": 0, "md5": "e"}, 456)
+    assert live.in_sync is True
+
+
+async def test_observed_map_switch_updates_active_map(live, robot):
+    live.hass.async_create_background_task = MagicMock(
+        side_effect=lambda coro, _name: coro.close()
+    )
+    await app_sends(live, ss.SET_CUR_MAP, {"map_id": 456}, msg_id="5")
+    assert live.active_map_id == 456
+    live.hass.async_create_background_task.assert_called_once()
