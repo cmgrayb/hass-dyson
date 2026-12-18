@@ -3748,7 +3748,7 @@ def _extract_clean_type(clean) -> str:
 
 
 def _extract_faults(clean) -> list[dict[str, Any]]:
-    """Return a clean's faults: v1 FAULT_* timeline events, then v2 codes."""
+    """Return a clean's faults: v1 timeline events with a code, then v2 codes."""
     # Each schema leaves the other's list empty, so no version check is needed.
     v1 = [
         {
@@ -3759,7 +3759,7 @@ def _extract_faults(clean) -> list[dict[str, Any]]:
             "name": None,
         }
         for e in (getattr(clean, "timeline", None) or [])
-        if (e.event_name or "").startswith("FAULT_")
+        if e.fault_code is not None
     ]
     v2 = [
         {
