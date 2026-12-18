@@ -3747,20 +3747,31 @@ def _extract_clean_type(clean) -> str:
     return getattr(clean, "clean_type", "unknown")
 
 
-def _extract_fault_count(clean) -> int:
-    """Return the number of fault events (v1 or v2 schema).
-
-    v2: length of the ``faults`` list.
-    v1: count of timeline events carrying a fault location or name.
-    """
-    faults = getattr(clean, "faults", None)
-    if faults is not None:
-        return len(faults)
-    return sum(
-        1
+def _extract_faults(clean) -> list[dict[str, Any]]:
+    """Return a clean's faults: v1 timeline events with a code, then v2 codes."""
+    # Each schema leaves the other's list empty, so no version check is needed.
+    v1 = [
+        {
+            "time": e.time,
+            "event": e.event_name,
+            "code": e.fault_code,
+            "subsystem": e.fault_type,
+            "name": None,
+        }
         for e in (getattr(clean, "timeline", None) or [])
-        if e.fault_location is not None or "fault" in (e.event_name or "").lower()
-    )
+        if e.fault_code is not None
+    ]
+    v2 = [
+        {
+            "time": None,
+            "event": None,
+            "code": f.type,
+            "subsystem": None,
+            "name": ROBOT_NUMERIC_FAULT_NAMES.get(f.type),
+        }
+        for f in (getattr(clean, "faults", None) or [])
+    ]
+    return v1 + v2
 
 
 class DysonLastCleanSensor(DysonEntity, SensorEntity):
@@ -3846,6 +3857,7 @@ class DysonLastCleanSensor(DysonEntity, SensorEntity):
             except Exception:  # noqa: BLE001 — names are a nice-to-have
                 zone_names = []
 
+        faults = _extract_faults(clean)
         self._attr_extra_state_attributes = {
             "clean_id": clean.clean_id,
             "clean_type": _extract_clean_type(clean),
@@ -3854,7 +3866,8 @@ class DysonLastCleanSensor(DysonEntity, SensorEntity):
             "zone_ids": zone_ids,
             "zone_names": zone_names,
             "zone_source": zone_source,
-            "fault_count": _extract_fault_count(clean),
+            "fault_count": len(faults),
+            "faults": faults,
             "sequence_number": getattr(clean, "sequence_number", None),
             # v2 fields (None on v1 records)
             "start_battery": getattr(clean, "start_battery", None),
