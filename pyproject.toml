@@ -30,7 +30,7 @@ classifiers = [
 requires-python = ">=3.14.2"
 dependencies = [
     "cryptography>=50.0.0",
-    "libdyson-rest==0.18.0b2",
+    "libdyson-rest==0.18.0b3",
     "paho-mqtt>=2.2.0",
     "homeassistant==2026.12.2",
 ]
