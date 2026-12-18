@@ -107,6 +107,16 @@ async def test_v1_clean_without_fault_events_reports_none(mock_robot_coordinator
 
 
 @pytest.mark.asyncio
+async def test_v1_fault_state_without_a_code_is_not_counted(mock_robot_coordinator):
+    """An event without a fault code is not counted, even under a FAULT_* name."""
+    getting_info = _event("FAULT_GETTING_INFO", "2026-12-16T07:36:30Z")
+    timeline = [*FAULTED_V1_TIMELINE[:7], getting_info, *FAULTED_V1_TIMELINE[7:]]
+    attrs = await _attrs(mock_robot_coordinator, _v1_record(timeline))
+    assert attrs["fault_count"] == 1
+    assert [f["code"] for f in attrs["faults"]] == ["9.2.-1"]
+
+
+@pytest.mark.asyncio
 async def test_v1_fault_with_location_is_listed_in_timeline_order(
     mock_robot_coordinator,
 ):
