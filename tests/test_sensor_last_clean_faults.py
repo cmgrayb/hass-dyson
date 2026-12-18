@@ -83,96 +83,105 @@ async def _attrs(coordinator, raw_record):
     return sensor._attr_extra_state_attributes
 
 
-@pytest.mark.asyncio
-async def test_v1_dock_fault_is_counted_and_listed(mock_robot_coordinator):
-    attrs = await _attrs(mock_robot_coordinator, _v1_record(FAULTED_V1_TIMELINE))
-    assert attrs["fault_count"] == 1
-    assert attrs["faults"] == [
-        {
-            "time": "2026-12-16T07:37:00Z",
-            "event": "FAULT_REPLACE_ON_DOCK",
-            "code": "9.2.-1",
-            "subsystem": "CHARGE_STATION",
+class TestLastCleanFaults:
+    """Last Clean fault_count and faults, from records parsed by libdyson-rest."""
+
+    @pytest.mark.asyncio
+    async def test_v1_dock_fault_is_counted_and_listed(self, mock_robot_coordinator):
+        """A Vis Nav clean that ended in a dock fault counts and lists it."""
+        attrs = await _attrs(mock_robot_coordinator, _v1_record(FAULTED_V1_TIMELINE))
+        assert attrs["fault_count"] == 1
+        assert attrs["faults"] == [
+            {
+                "time": "2026-12-16T07:37:00Z",
+                "event": "FAULT_REPLACE_ON_DOCK",
+                "code": "9.2.-1",
+                "subsystem": "CHARGE_STATION",
+                "name": None,
+            }
+        ]
+
+    @pytest.mark.asyncio
+    async def test_v1_clean_without_fault_events_reports_none(
+        self, mock_robot_coordinator
+    ):
+        """A Vis Nav clean with no fault events reports zero and an empty list."""
+        timeline = [e for e in FAULTED_V1_TIMELINE if e["faultCode"] is None]
+        attrs = await _attrs(mock_robot_coordinator, _v1_record(timeline))
+        assert attrs["fault_count"] == 0
+        assert attrs["faults"] == []
+
+    @pytest.mark.asyncio
+    async def test_v1_fault_state_without_a_code_is_not_counted(
+        self, mock_robot_coordinator
+    ):
+        """An event without a fault code is not counted, even under a FAULT_* name."""
+        getting_info = _event("FAULT_GETTING_INFO", "2026-12-16T07:36:30Z")
+        timeline = [*FAULTED_V1_TIMELINE[:7], getting_info, *FAULTED_V1_TIMELINE[7:]]
+        attrs = await _attrs(mock_robot_coordinator, _v1_record(timeline))
+        assert attrs["fault_count"] == 1
+        assert [f["code"] for f in attrs["faults"]] == ["9.2.-1"]
+
+    @pytest.mark.asyncio
+    async def test_v1_fault_with_location_is_listed_in_timeline_order(
+        self, mock_robot_coordinator
+    ):
+        """Two faults in one clean are listed in timeline order, location dropped."""
+        lift = _event(
+            "FAULT_USER_RECOVERABLE",
+            "2026-12-16T07:15:00Z",
+            faultCode="23.3.-1",
+            faultType="LIFT",
+            faultLocation={"x": 1200, "y": -340},
+        )
+        timeline = [*FAULTED_V1_TIMELINE[:6], lift, *FAULTED_V1_TIMELINE[6:]]
+        attrs = await _attrs(mock_robot_coordinator, _v1_record(timeline))
+        assert attrs["fault_count"] == 2
+        assert [(f["event"], f["code"]) for f in attrs["faults"]] == [
+            ("FAULT_USER_RECOVERABLE", "23.3.-1"),
+            ("FAULT_REPLACE_ON_DOCK", "9.2.-1"),
+        ]
+        assert attrs["faults"][0] == {
+            "time": "2026-12-16T07:15:00Z",
+            "event": "FAULT_USER_RECOVERABLE",
+            "code": "23.3.-1",
+            "subsystem": "LIFT",
             "name": None,
         }
-    ]
 
-
-@pytest.mark.asyncio
-async def test_v1_clean_without_fault_events_reports_none(mock_robot_coordinator):
-    timeline = [e for e in FAULTED_V1_TIMELINE if e["faultCode"] is None]
-    attrs = await _attrs(mock_robot_coordinator, _v1_record(timeline))
-    assert attrs["fault_count"] == 0
-    assert attrs["faults"] == []
-
-
-@pytest.mark.asyncio
-async def test_v1_fault_state_without_a_code_is_not_counted(mock_robot_coordinator):
-    """An event without a fault code is not counted, even under a FAULT_* name."""
-    getting_info = _event("FAULT_GETTING_INFO", "2026-12-16T07:36:30Z")
-    timeline = [*FAULTED_V1_TIMELINE[:7], getting_info, *FAULTED_V1_TIMELINE[7:]]
-    attrs = await _attrs(mock_robot_coordinator, _v1_record(timeline))
-    assert attrs["fault_count"] == 1
-    assert [f["code"] for f in attrs["faults"]] == ["9.2.-1"]
-
-
-@pytest.mark.asyncio
-async def test_v1_fault_with_location_is_listed_in_timeline_order(
-    mock_robot_coordinator,
-):
-    lift = _event(
-        "FAULT_USER_RECOVERABLE",
-        "2026-12-16T07:15:00Z",
-        faultCode="23.3.-1",
-        faultType="LIFT",
-        faultLocation={"x": 1200, "y": -340},
-    )
-    timeline = [*FAULTED_V1_TIMELINE[:6], lift, *FAULTED_V1_TIMELINE[6:]]
-    attrs = await _attrs(mock_robot_coordinator, _v1_record(timeline))
-    assert attrs["fault_count"] == 2
-    assert [(f["event"], f["code"]) for f in attrs["faults"]] == [
-        ("FAULT_USER_RECOVERABLE", "23.3.-1"),
-        ("FAULT_REPLACE_ON_DOCK", "9.2.-1"),
-    ]
-    assert attrs["faults"][0] == {
-        "time": "2026-12-16T07:15:00Z",
-        "event": "FAULT_USER_RECOVERABLE",
-        "code": "23.3.-1",
-        "subsystem": "LIFT",
-        "name": None,
-    }
-
-
-@pytest.mark.asyncio
-async def test_v2_faults_carry_dysons_name_where_published(mock_robot_coordinator):
-    record = {
-        "cleanId": "c2",
-        "startTime": 1752480000,
-        "endTime": 1752483600,
-        "cleanDuration": 60,
-        "areaCleaned": 18.5,
-        "isSpotClean": False,
-        "zones": [],
-        "faults": [
-            {"type": "2108", "x": -0.449, "y": 0.003},
-            {"type": "630", "x": 2.1, "y": -1.4},
-        ],
-    }
-    attrs = await _attrs(mock_robot_coordinator, record)
-    assert attrs["fault_count"] == 2
-    assert attrs["faults"] == [
-        {
-            "time": None,
-            "event": None,
-            "code": "2108",
-            "subsystem": None,
-            "name": None,
-        },
-        {
-            "time": None,
-            "event": None,
-            "code": "630",
-            "subsystem": None,
-            "name": "Wet roller stuck",
-        },
-    ]
+    @pytest.mark.asyncio
+    async def test_v2_faults_carry_dysons_name_where_published(
+        self, mock_robot_coordinator
+    ):
+        """Spot+Scrub codes get Dyson's name; unpublished codes keep name None."""
+        record = {
+            "cleanId": "c2",
+            "startTime": 1752480000,
+            "endTime": 1752483600,
+            "cleanDuration": 60,
+            "areaCleaned": 18.5,
+            "isSpotClean": False,
+            "zones": [],
+            "faults": [
+                {"type": "2108", "x": -0.449, "y": 0.003},
+                {"type": "630", "x": 2.1, "y": -1.4},
+            ],
+        }
+        attrs = await _attrs(mock_robot_coordinator, record)
+        assert attrs["fault_count"] == 2
+        assert attrs["faults"] == [
+            {
+                "time": None,
+                "event": None,
+                "code": "2108",
+                "subsystem": None,
+                "name": None,
+            },
+            {
+                "time": None,
+                "event": None,
+                "code": "630",
+                "subsystem": None,
+                "name": "Wet roller stuck",
+            },
+        ]
