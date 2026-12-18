@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from libdyson_rest.models.robot import CleanRecord
 
 from custom_components.hass_dyson.sensor import (
     DysonLastCleanSensor,
@@ -162,9 +163,7 @@ class TestRecommendedCleanZoneNames:
 
 
 class TestLastCleanZoneStitch:
-    """Cloud entries for MQTT-initiated cleans carry no zone info — the
-    robot's retained cleaningProgramme echo fills the gap (matched on
-    cleanId)."""
+    """Records with no programme or requested zone status stitch zones from MQTT."""
 
     async def _update(self, coordinator, clean):
         sensor = DysonLastCleanSensor(coordinator, 0)
@@ -284,3 +283,93 @@ class TestStitchEmptyZones:
         attrs = sensor._attr_extra_state_attributes
         assert attrs["zone_ids"] == []
         assert attrs["zone_source"] is None
+
+
+def _v1_zone_record(zone_status, programme=None):
+    """A v1 (360 Vis Nav) clean-maps record on map-up, ids anonymised."""
+    raw = {
+        "cleanId": "clean-1",
+        "sequenceNumber": 5,
+        "cleanTimeline": [],
+        "persistentMap": {"id": "map-up"},
+        "zones": {"data": "", "resolution": 20},
+        "zoneStatus": zone_status,
+    }
+    if programme is not None:
+        raw["cleaningProgramme"] = programme
+    return CleanRecord.from_dict(raw)
+
+
+class TestLastCleanZoneStatus:
+    """v1 records without a programme name their zones from zoneStatus."""
+
+    async def _update(self, coordinator, clean):
+        sensor = DysonLastCleanSensor(coordinator, 0)
+        with (
+            patch(
+                "custom_components.hass_dyson.sensor.fetch_clean_maps",
+                new=AsyncMock(return_value=[clean]),
+            ),
+            patch(
+                "custom_components.hass_dyson.services._persistent_map_cache",
+                _map_cache(_maps()),
+            ),
+        ):
+            await sensor.async_update()
+        return sensor._attr_extra_state_attributes
+
+    @pytest.mark.asyncio
+    async def test_requested_zones_and_cant_clean_zones_are_named(
+        self, mock_robot_coordinator
+    ):
+        """A zone clean lists every requested zone and the ones it could not clean."""
+        mock_robot_coordinator.device = None
+        clean = _v1_zone_record(
+            [
+                {"cleanStatus": "CLEAN_COMPLETE", "zoneId": "1"},
+                {"cleanStatus": "CANT_CLEAN", "zoneId": "2"},
+                {"cleanStatus": "CLEAN_NOT_REQUESTED", "zoneId": "3"},
+            ]
+        )
+        attrs = await self._update(mock_robot_coordinator, clean)
+        assert attrs["clean_type"] == "zoneConfigured"
+        assert attrs["zone_ids"] == ["1", "2"]
+        assert attrs["zone_names"] == ["Hallway", "Office"]
+        assert attrs["zone_source"] == "cloud"
+        assert attrs["cant_clean_zone_ids"] == ["2"]
+        assert attrs["cant_clean_zone_names"] == ["Office"]
+
+    @pytest.mark.asyncio
+    async def test_whole_house_clean_lists_no_zones(self, mock_robot_coordinator):
+        """A whole-house run sends an empty zoneStatus and stays global."""
+        mock_robot_coordinator.device = None
+        attrs = await self._update(mock_robot_coordinator, _v1_zone_record([]))
+        assert attrs["clean_type"] == "global"
+        assert attrs["zone_ids"] == []
+        assert attrs["zone_source"] is None
+        assert attrs["cant_clean_zone_ids"] == []
+        assert attrs["cant_clean_zone_names"] == []
+
+    @pytest.mark.asyncio
+    async def test_programme_order_wins_over_zone_status(self, mock_robot_coordinator):
+        """A record with a programme keeps the programme's zone list."""
+        mock_robot_coordinator.device = None
+        clean = _v1_zone_record(
+            [
+                {"cleanStatus": "CLEAN_COMPLETE", "zoneId": "1"},
+                {"cleanStatus": "CLEAN_COMPLETE", "zoneId": "2"},
+            ],
+            programme={"orderedZones": ["2", "1"], "unorderedZones": []},
+        )
+        attrs = await self._update(mock_robot_coordinator, clean)
+        assert attrs["zone_ids"] == ["2", "1"]
+
+    @pytest.mark.asyncio
+    async def test_zone_status_wins_over_mqtt_stitch(self, mock_robot_coordinator):
+        """The cloud's requested zones beat the robot's retained programme."""
+        mock_robot_coordinator.device.robot_clean_id = "clean-1"
+        mock_robot_coordinator.device.robot_last_clean_zones = ["1"]
+        clean = _v1_zone_record([{"cleanStatus": "CLEAN_COMPLETE", "zoneId": "2"}])
+        attrs = await self._update(mock_robot_coordinator, clean)
+        assert attrs["zone_ids"] == ["2"]
+        assert attrs["zone_source"] == "cloud"
