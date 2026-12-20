@@ -1661,6 +1661,79 @@ class TestBleCoordinatorShutdownCleanup:
         await coord.async_shutdown()
         coord.ble_device.disconnect.assert_awaited_once()
 
+    @pytest.mark.asyncio
+    async def test_vacuum_lifecycle_warns_once_per_outage(self, caplog, monkeypatch):
+        """Repeated connect failures warn once, then debug, then info on recovery."""
+        import logging
+        from unittest.mock import AsyncMock, MagicMock
+
+        from custom_components.hass_dyson import const
+        from custom_components.hass_dyson.coordinator import (
+            DysonBLEVacuumDataUpdateCoordinator,
+        )
+
+        monkeypatch.setattr(const, "BLE_VACUUM_RECONNECT_DELAYS", [0])
+        coord = self._coordinator(DysonBLEVacuumDataUpdateCoordinator)
+        coord._update_device_registry = MagicMock()
+        coord.ble_device.is_connected = False
+        calls = 0
+
+        async def _connect():
+            nonlocal calls
+            calls += 1
+            if calls <= 3:
+                raise RuntimeError("proxy timeout")
+            coord._stop_event.set()
+
+        coord.ble_device.connect_and_authenticate = AsyncMock(side_effect=_connect)
+        caplog.set_level(logging.DEBUG, logger="custom_components.hass_dyson")
+        await coord._ble_lifecycle_task()
+
+        errors = [r for r in caplog.records if "connection error" in r.getMessage()]
+        assert [r.levelno for r in errors] == [
+            logging.WARNING,
+            logging.DEBUG,
+            logging.DEBUG,
+        ]
+        assert any(
+            r.levelno == logging.INFO and "reconnected" in r.getMessage()
+            for r in caplog.records
+        )
+
+    @pytest.mark.asyncio
+    async def test_vacuum_lifecycle_does_not_rewarn_logged_connect_error(
+        self, caplog, monkeypatch
+    ):
+        """A _BleConnectError was already warned by the device: log it at debug."""
+        import logging
+        from unittest.mock import AsyncMock, MagicMock
+
+        from custom_components.hass_dyson import const
+        from custom_components.hass_dyson.ble_vacuum import _BleConnectError
+        from custom_components.hass_dyson.coordinator import (
+            DysonBLEVacuumDataUpdateCoordinator,
+        )
+
+        monkeypatch.setattr(const, "BLE_VACUUM_RECONNECT_DELAYS", [0])
+        coord = self._coordinator(DysonBLEVacuumDataUpdateCoordinator)
+        coord._update_device_registry = MagicMock()
+        coord.ble_device.is_connected = False
+        calls = 0
+
+        async def _connect():
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise _BleConnectError("not connectable")
+            coord._stop_event.set()
+
+        coord.ble_device.connect_and_authenticate = AsyncMock(side_effect=_connect)
+        caplog.set_level(logging.DEBUG, logger="custom_components.hass_dyson")
+        await coord._ble_lifecycle_task()
+
+        errors = [r for r in caplog.records if "connection error" in r.getMessage()]
+        assert [r.levelno for r in errors] == [logging.DEBUG]
+
 
 class TestBleCoordinatorMacResolvedPersistence:
     """A rediscovered BLE MAC (address rotation) must be persisted to the entry.

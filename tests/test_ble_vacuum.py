@@ -984,6 +984,18 @@ class TestConnectWithRetries:
             await device._connect_with_retries(client, attempts=3, delay=0)
         assert client.connect_calls == 3
 
+    async def test_fallback_connect_failures_warn_once(self, device, caplog):
+        import logging
+
+        caplog.set_level(logging.DEBUG, logger="custom_components.hass_dyson")
+        for _ in range(2):
+            with pytest.raises(RuntimeError, match="Failed to connect"):
+                await device._connect_with_retries(
+                    _FlakyClient(always_fail=True), attempts=3, delay=0
+                )
+        warnings = [r for r in caplog.records if r.levelno >= logging.WARNING]
+        assert len(warnings) == 1
+
     async def test_disconnect_on_never_connected_client_does_not_throw(self, device):
         """Never-connected clients skip teardown writes entirely."""
         device._client = _FlakyClient()  # not connected
@@ -1201,28 +1213,58 @@ class TestGetBleakClient:
         assert isinstance(client, _Real)
         device._connect_with_retries.assert_awaited_once()
 
-    async def test_no_service_info_falls_back(self, device):
+    async def test_no_service_info_raises_without_raw_connect(self, device, caplog):
+        """Nothing connectable known: raise so the lifecycle backs off, warn once."""
+        import logging
+        import sys
+
+        from bleak import BleakClient
+
+        from custom_components.hass_dyson.ble_vacuum import _BleConnectError
+
         device._connect_with_retries = AsyncMock(side_effect=lambda c, **k: c)
         bt = MagicMock()
         bt.async_last_service_info = MagicMock(return_value=None)
+        bt.async_discovered_service_info = MagicMock(return_value=[])
+        bt.async_scanner_count = MagicMock(return_value=1)
+        caplog.set_level(logging.DEBUG, logger="custom_components.hass_dyson")
+        with pytest.MonkeyPatch().context() as mp:
+            mp.setitem(sys.modules, "homeassistant.components.bluetooth", bt)
+            raw_connect = AsyncMock()
+            mp.setattr(BleakClient, "connect", raw_connect)
+            for _ in range(3):
+                with pytest.raises(_BleConnectError):
+                    await device._get_bleak_client()
+
+        bt.async_last_service_info.assert_called()
+        device._connect_with_retries.assert_not_awaited()
+        raw_connect.assert_not_awaited()
+        warnings = [r for r in caplog.records if r.levelno >= logging.WARNING]
+        assert len(warnings) == 1
+
+    async def test_bluetooth_query_error_raises(self, device):
+        from custom_components.hass_dyson.ble_vacuum import _BleConnectError
+
+        device._connect_with_retries = AsyncMock()
+        bt = MagicMock()
+        bt.async_last_service_info = MagicMock(side_effect=RuntimeError("boom"))
         import sys
 
         with pytest.MonkeyPatch().context() as mp:
             mp.setitem(sys.modules, "homeassistant.components.bluetooth", bt)
-            mp.setitem(sys.modules, "bleak", __import__("bleak"))
-            client = await device._get_bleak_client()
-        from bleak import BleakClient as _Real
+            with pytest.raises(_BleConnectError, match="boom"):
+                await device._get_bleak_client()
+        device._connect_with_retries.assert_not_awaited()
 
-        assert isinstance(client, _Real)
-        bt.async_last_service_info.assert_called()
-        device._connect_with_retries.assert_awaited_once()
+    async def test_establish_failure_retries_via_retry_connector(self, device):
+        """A failed establish_connection is retried through it, never raw connect()."""
+        from bleak import BleakClient
 
-    async def test_service_info_direct_fallback_connects(self, device):
-        """establish_connection failure still ends in a connected client now."""
-        device._connect_with_retries = AsyncMock(side_effect=lambda c, **k: c)
+        device._connect_with_retries = AsyncMock()
         bt = MagicMock()
-        connectable = MagicMock()
-        bt.async_last_service_info = MagicMock(side_effect=[connectable, None])
+        bt.async_last_service_info = MagicMock(return_value=MagicMock())
+        connected = MagicMock(is_connected=True)
+        establish = AsyncMock(side_effect=[RuntimeError("proxy timeout"), connected])
         import sys
 
         with pytest.MonkeyPatch().context() as mp:
@@ -1230,15 +1272,54 @@ class TestGetBleakClient:
             mp.setitem(
                 sys.modules,
                 "bleak_retry_connector",
-                MagicMock(
-                    establish_connection=AsyncMock(
-                        side_effect=RuntimeError("proxy timeout")
-                    )
-                ),
+                MagicMock(establish_connection=establish),
             )
+            raw_connect = AsyncMock()
+            mp.setattr(BleakClient, "connect", raw_connect)
             client = await device._get_bleak_client()
-        device._connect_with_retries.assert_awaited_once()
-        assert client is not None
+
+        assert client is connected
+        assert establish.await_args_list[1].kwargs["use_services_cache"] is False
+        raw_connect.assert_not_awaited()
+        device._connect_with_retries.assert_not_awaited()
+
+    async def test_repeated_failure_warns_once_then_info_on_recovery(
+        self, device, caplog
+    ):
+        """An outage logs one warning, then debug, then info when it recovers."""
+        import logging
+        import sys
+
+        from bleak import BleakClient
+
+        bt = MagicMock()
+        bt.async_last_service_info = MagicMock(return_value=MagicMock())
+        establish = AsyncMock(side_effect=RuntimeError("proxy timeout"))
+        with pytest.MonkeyPatch().context() as mp:
+            mp.setitem(sys.modules, "homeassistant.components.bluetooth", bt)
+            mp.setitem(
+                sys.modules,
+                "bleak_retry_connector",
+                MagicMock(establish_connection=establish),
+            )
+            raw_connect = AsyncMock()
+            mp.setattr(BleakClient, "connect", raw_connect)
+            caplog.set_level(logging.DEBUG, logger="custom_components.hass_dyson")
+            for _ in range(2):
+                with pytest.raises(RuntimeError, match="proxy timeout"):
+                    await device._get_bleak_client()
+            warnings = [r for r in caplog.records if r.levelno >= logging.WARNING]
+            assert len(warnings) == 1
+            raw_connect.assert_not_awaited()
+
+            caplog.clear()
+            establish.side_effect = None
+            establish.return_value = MagicMock(is_connected=True)
+            await device._get_bleak_client()
+        assert any(
+            r.levelno == logging.INFO and "recovered" in r.getMessage()
+            for r in caplog.records
+        )
 
     async def test_rediscovers_by_serial_name_and_updates_mac(self, device):
         """Stale MAC not seen, but a matching advertised name is adopted."""
@@ -1269,8 +1350,10 @@ class TestGetBleakClient:
         assert device.mac_address == "11:22:33:44:55:66"
         on_mac_resolved.assert_called_once_with("11:22:33:44:55:66")
 
-    async def test_no_matching_name_falls_back_to_raw_mac(self, device):
-        """No advertisement matches the serial name — falls back to the raw MAC."""
+    async def test_no_matching_name_raises_and_keeps_mac(self, device):
+        """No advertisement matches the serial name — raises, MAC unchanged."""
+        from custom_components.hass_dyson.ble_vacuum import _BleConnectError
+
         device._connect_with_retries = AsyncMock(side_effect=lambda c, **k: c)
         on_mac_resolved = MagicMock()
         device._on_mac_resolved = on_mac_resolved
@@ -1287,11 +1370,10 @@ class TestGetBleakClient:
 
         with pytest.MonkeyPatch().context() as mp:
             mp.setitem(sys.modules, "homeassistant.components.bluetooth", bt)
-            client = await device._get_bleak_client()
+            with pytest.raises(_BleConnectError):
+                await device._get_bleak_client()
 
-        from bleak import BleakClient as _Real
-
-        assert isinstance(client, _Real)
+        device._connect_with_retries.assert_not_awaited()
         assert device.mac_address == original_mac
         on_mac_resolved.assert_not_called()
 

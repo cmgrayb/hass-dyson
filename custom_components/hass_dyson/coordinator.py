@@ -3523,12 +3523,14 @@ class DysonBLEVacuumDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]])
 
     async def _ble_lifecycle_task(self) -> None:
         """Long-lived task managing the connect/reconnect loop."""
+        from .ble_vacuum import _BleConnectError
         from .const import BLE_VACUUM_KEEPALIVE_INTERVAL, BLE_VACUUM_RECONNECT_DELAYS
 
         _LOGGER.info(
             "BLE vacuum lifecycle task started for %s", mask_serial(self.serial_number)
         )
         attempt = 0
+        failing = False  # warn once per outage, debug for repeats
         while not self._stop_event.is_set():
             if self.ble_device is None:
                 _LOGGER.warning(
@@ -3546,6 +3548,12 @@ class DysonBLEVacuumDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]])
                 )
                 await self.ble_device.connect_and_authenticate()
                 attempt = 0
+                if failing:
+                    _LOGGER.info(
+                        "BLE vacuum lifecycle: %s reconnected",
+                        mask_serial(self.serial_number),
+                    )
+                    failing = False
                 # Product info only arrives after authentication, long after
                 # the entities (and therefore the device registry entry) were
                 # created — push it into the registry now.
@@ -3566,12 +3574,17 @@ class DysonBLEVacuumDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]])
                 )
                 return
             except Exception as exc:  # noqa: BLE001
-                _LOGGER.warning(
+                _LOGGER.log(
+                    # _BleConnectError was already logged by the device
+                    logging.DEBUG
+                    if failing or isinstance(exc, _BleConnectError)
+                    else logging.WARNING,
                     "BLE vacuum lifecycle: connection error for %s (%s: %s)",
                     mask_serial(self.serial_number),
                     type(exc).__name__,
                     exc,
                 )
+                failing = True
                 # Ensure the device is actually disconnected before the next
                 # attempt so assemblers, queues and subscribed-attribute state
                 # cannot carry over from a half-failed session.
