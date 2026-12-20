@@ -3523,6 +3523,7 @@ class DysonBLEVacuumDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]])
 
     async def _ble_lifecycle_task(self) -> None:
         """Long-lived task managing the connect/reconnect loop."""
+        from .ble_vacuum import _BleConnectError
         from .const import BLE_VACUUM_KEEPALIVE_INTERVAL, BLE_VACUUM_RECONNECT_DELAYS
 
         _LOGGER.info(
@@ -3574,7 +3575,10 @@ class DysonBLEVacuumDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]])
                 return
             except Exception as exc:  # noqa: BLE001
                 _LOGGER.log(
-                    logging.DEBUG if failing else logging.WARNING,
+                    # _BleConnectError was already logged by the device
+                    logging.DEBUG
+                    if failing or isinstance(exc, _BleConnectError)
+                    else logging.WARNING,
                     "BLE vacuum lifecycle: connection error for %s (%s: %s)",
                     mask_serial(self.serial_number),
                     type(exc).__name__,
