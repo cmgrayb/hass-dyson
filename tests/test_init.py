@@ -18,6 +18,7 @@ from custom_components.hass_dyson import (
     _get_platforms_for_device,
     _process_account_devices,
     _setup_ble_device_entry,
+    async_remove_entry,
     async_setup,
     async_setup_entry,
     async_unload_entry,
@@ -538,13 +539,19 @@ class TestInitAccountManagement:
     """Test account-level entry management and cleanup."""
 
     @pytest.mark.asyncio
-    async def test_async_unload_entry_account_level_with_children(self, mock_hass):
-        """Test unloading account-level entry with child device entries."""
+    @pytest.mark.parametrize("poll_for_devices", [False, True])
+    async def test_async_unload_entry_account_level_with_children(
+        self, mock_hass, poll_for_devices
+    ):
+        """Unloading an account must preserve its linked device entries."""
         # Create account entry
         account_entry = MagicMock(spec=ConfigEntry)
         account_entry.entry_id = "account_123"
         account_entry.title = "Cloud Account"
-        account_entry.data = {"devices": ["device1", "device2"]}
+        account_entry.data = {
+            "devices": ["device1", "device2"],
+            CONF_POLL_FOR_DEVICES: poll_for_devices,
+        }
 
         # Create child device entries
         child_entry1 = MagicMock(spec=ConfigEntry)
@@ -570,8 +577,50 @@ class TestInitAccountManagement:
             result = await async_unload_entry(mock_hass, account_entry)
 
         assert result is True
-        assert mock_hass.config_entries.async_remove.call_count == 2
+        mock_hass.config_entries.async_remove.assert_not_awaited()
         mock_remove_services.assert_called_once_with(mock_hass)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("devices", [["device1", "device2"], []])
+    async def test_async_remove_account_removes_only_linked_children(
+        self, mock_hass, devices
+    ):
+        """Deleting an account removes its children, even with no stored devices."""
+        account = MagicMock(spec=ConfigEntry, entry_id="account_123")
+        account.data = {"devices": devices}
+        child1 = MagicMock(spec=ConfigEntry, entry_id="device1", title="Device 1")
+        child1.data = {"parent_entry_id": "account_123"}
+        child2 = MagicMock(spec=ConfigEntry, entry_id="device2", title="Device 2")
+        child2.data = {"parent_entry_id": "account_123"}
+        other = MagicMock(spec=ConfigEntry, entry_id="other", title="Other Device")
+        other.data = {"parent_entry_id": "other_account"}
+        standalone = MagicMock(spec=ConfigEntry, entry_id="standalone")
+        standalone.data = {}
+        mock_hass.config_entries.async_entries.return_value = [
+            account,
+            child1,
+            child2,
+            other,
+            standalone,
+        ]
+        mock_hass.config_entries.async_remove = AsyncMock()
+
+        await async_remove_entry(mock_hass, account)
+
+        assert mock_hass.config_entries.async_remove.await_count == 2
+        mock_hass.config_entries.async_remove.assert_any_await("device1")
+        mock_hass.config_entries.async_remove.assert_any_await("device2")
+
+    @pytest.mark.asyncio
+    async def test_async_remove_device_does_not_remove_other_entries(self, mock_hass):
+        """Deleting a device must not remove other entries."""
+        device = MagicMock(spec=ConfigEntry, entry_id="device1")
+        device.data = {"parent_entry_id": "account_123"}
+        mock_hass.config_entries.async_remove = AsyncMock()
+
+        await async_remove_entry(mock_hass, device)
+
+        mock_hass.config_entries.async_remove.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_async_unload_entry_account_with_cloud_coordinator(self, mock_hass):
