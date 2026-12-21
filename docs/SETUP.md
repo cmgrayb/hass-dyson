@@ -66,6 +66,7 @@ Complete setup instructions for integrating your Dyson devices with Home Assista
 8. Choose how you would like to interact with the cloud:
    1. `Poll for new devices`
       - When selected, the cloud account will inform Home Assistant of discovered devices
+      - Disabling polling or reloading the account preserves existing device entries. Deleting the account removes its linked device entries.
    2. `Automatically add discovered devices`
       - When selected, the cloud account will add all devices discovered by `Poll for new devices` using the information from the API without prompting the user for additional information
       - When deselected, the cloud account will prompt the user to configure all devices discovered by `Poll for new devices` using Home Assistant native "Add" prompt.
