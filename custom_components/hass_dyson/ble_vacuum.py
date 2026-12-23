@@ -1303,10 +1303,19 @@ class DysonBleVacuumDevice:
         if self._client is None or not getattr(self._client, "is_connected", False):
             self._client = await self._get_bleak_client()
 
-        self._log_gatt_table(self._client)
-        await self._ensure_bonded(self._client)
-        await self._probe_link(self._client)
-        if self._auth_char_is_absent(self._client):
+        client = self._client
+        self._log_gatt_table(client)
+        await self._ensure_bonded(client)
+        if self._client is not client or not client.is_connected:
+            raise RuntimeError(
+                f"BLE vacuum {mask_serial(self.serial_number)} disconnected during pairing"
+            )
+        await self._probe_link(client)
+        if self._client is not client or not client.is_connected:
+            raise RuntimeError(
+                f"BLE vacuum {mask_serial(self.serial_number)} disconnected during link probe"
+            )
+        if self._auth_char_is_absent(client):
             # Better to say so than to sit through three handshake timeouts:
             # the link is up but this is not a Dyson GATT table, which usually
             # means a stale service cache or a wrong MAC.
@@ -1316,7 +1325,7 @@ class DysonBleVacuumDevice:
                 "Dyson service"
             )
 
-        await self._client.start_notify(BLE_AUTH_CHAR_UUID, self._on_auth_notification)
+        await client.start_notify(BLE_AUTH_CHAR_UUID, self._on_auth_notification)
         _LOGGER.debug(
             "Started auth notifications for %s", mask_serial(self.serial_number)
         )

@@ -628,6 +628,39 @@ class TestBonding:
         with patch("custom_components.hass_dyson.ble_vacuum.BLE_PAIR_TIMEOUT", 0.01):
             await asyncio.wait_for(device._ensure_bonded(client), timeout=5)
 
+    async def test_disconnect_during_link_probe_stops_connection(self, device):
+        """A disconnected client must not be used to start notifications."""
+        client = MagicMock()
+        client.is_connected = True
+        client.start_notify = AsyncMock()
+        device._client = client
+        device._ensure_bonded = AsyncMock()
+
+        async def disconnect_during_probe(_client):
+            device._on_bleak_disconnect(client)
+
+        device._probe_link = AsyncMock(side_effect=disconnect_during_probe)
+        with pytest.raises(RuntimeError, match="disconnected"):
+            await device.connect_and_authenticate()
+        client.start_notify.assert_not_awaited()
+
+    async def test_disconnect_during_pairing_skips_link_probe(self, device):
+        """A pairing disconnect must be retried before probing the old client."""
+        client = MagicMock()
+        client.is_connected = True
+        client.start_notify = AsyncMock()
+        device._client = client
+
+        async def disconnect_during_pairing(_client):
+            device._on_bleak_disconnect(client)
+
+        device._ensure_bonded = AsyncMock(side_effect=disconnect_during_pairing)
+        device._probe_link = AsyncMock()
+        with pytest.raises(RuntimeError, match="disconnected during pairing"):
+            await device.connect_and_authenticate()
+        device._probe_link.assert_not_awaited()
+        client.start_notify.assert_not_awaited()
+
 
 class TestWriteAttribute:
     """0x93 write path: framing, 0x94 status, push-confirm, failure modes."""
