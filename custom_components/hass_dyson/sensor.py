@@ -1266,7 +1266,9 @@ async def async_setup_entry(  # noqa: C901
                 )
                 entities.append(DysonVOCSensor(coordinator))
 
-            if "hchr" in env_data or "hcho" in env_data:
+            hchr_val = env_data.get("hchr")
+            hcho_val = env_data.get("hcho")
+            if (hchr_val and hchr_val != "NONE") or (hcho_val and hcho_val != "NONE"):
                 _LOGGER.debug(
                     "Adding Formaldehyde sensor for device %s - HCHO data detected",
                     device_serial,
