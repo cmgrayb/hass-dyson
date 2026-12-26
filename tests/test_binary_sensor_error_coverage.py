@@ -162,7 +162,7 @@ class TestFaultSensorErrorHandling:
         with patch.object(sensor, "async_write_ha_state"):
             sensor._handle_coordinator_update()
 
-        assert sensor.is_on is False
+        assert sensor.is_on is None
         assert sensor.extra_state_attributes == {}
 
     def test_handle_coordinator_update_fault_not_relevant(self, mock_coordinator):
@@ -199,7 +199,7 @@ class TestFaultSensorErrorHandling:
         ):
             sensor._handle_coordinator_update()
 
-        assert sensor.is_on is False
+        assert sensor.is_on is None
 
     def test_handle_coordinator_update_exception_during_update(self, mock_coordinator):
         """Test _handle_coordinator_update with exception."""
@@ -218,7 +218,7 @@ class TestFaultSensorErrorHandling:
         ):
             sensor._handle_coordinator_update()
 
-        assert sensor.is_on is False
+        assert sensor.is_on is None
         # When exception occurs, attributes should be empty or have status "No data"
         # The actual behavior sets status to "No data" when fault not found
         assert (
@@ -333,8 +333,28 @@ class TestFaultSensorErrorHandling:
         ):
             sensor._handle_coordinator_update()
 
-        assert sensor.is_on is False
+        assert sensor.is_on is None
         assert sensor.extra_state_attributes["status"] == "No data"
+
+    def test_fault_sensor_becomes_unknown_when_reported_code_disappears(
+        self, mock_coordinator
+    ):
+        """A missing code must not clear an existing fault as if it reported OK."""
+        sensor = DysonFaultSensor(mock_coordinator, "aqs", {"FAIL": "Sensor failure"})
+        mock_coordinator.device._faults_data = {"product-errors": {"aqs": "FAIL"}}
+
+        with (
+            patch.object(sensor, "async_write_ha_state"),
+            patch(
+                "custom_components.hass_dyson.binary_sensor._is_fault_code_relevant",
+                return_value=True,
+            ),
+        ):
+            sensor._handle_coordinator_update()
+            assert sensor.is_on is True
+            mock_coordinator.device._faults_data = {"product-errors": {"other": "OK"}}
+            sensor._handle_coordinator_update()
+            assert sensor.is_on is None
 
     def test_search_fault_in_data_product_errors(self, mock_coordinator):
         """Test _search_fault_in_data finding fault in product-errors."""

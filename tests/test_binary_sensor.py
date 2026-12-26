@@ -49,9 +49,10 @@ class TestBinarySensorPlatformSetup:
             pure_mock_config_entry.entry_id: pure_mock_coordinator
         }
 
-        # Configure device as EC type with filter capabilities to trigger fault sensors
+        # Configure device as EC type with a reported filter fault code
         pure_mock_coordinator.device_category = DEVICE_CATEGORY_EC
         pure_mock_coordinator.device_capabilities = ["ExtendedAQ", "Filtering"]
+        pure_mock_coordinator.device._faults_data = {"product-warnings": {"fltr": "OK"}}
 
         # Act
         await async_setup_entry(
@@ -74,7 +75,56 @@ class TestBinarySensorPlatformSetup:
 
         # Check fault sensors are included for EC devices
         fault_sensors = [e for e in entities if hasattr(e, "_fault_code")]
-        assert len(fault_sensors) > 0
+        assert [e._fault_code for e in fault_sensors] == ["fltr"]
+
+    @pytest.mark.asyncio
+    async def test_fault_sensors_added_when_codes_arrive(
+        self, pure_mock_hass, pure_mock_config_entry, pure_mock_coordinator
+    ):
+        """Only reported, relevant codes create entities, including late reports."""
+        add_entities = MagicMock()
+        pure_mock_hass.data[DOMAIN] = {
+            pure_mock_config_entry.entry_id: pure_mock_coordinator
+        }
+        pure_mock_coordinator.device_category = [DEVICE_CATEGORY_EC]
+        pure_mock_coordinator.device_capabilities = ["ExtendedAQ"]
+        pure_mock_coordinator.device._faults_data = {}
+
+        await async_setup_entry(pure_mock_hass, pure_mock_config_entry, add_entities)
+
+        assert not any(
+            isinstance(entity, DysonFaultSensor)
+            for entity in add_entities.call_args_list[0].args[0]
+        )
+        listener = pure_mock_coordinator.async_add_listener.call_args.args[0]
+        unsubscribe = pure_mock_coordinator.async_add_listener.return_value
+        pure_mock_config_entry.async_on_unload.assert_any_call(unsubscribe)
+
+        pure_mock_coordinator.device._faults_data = {
+            "product-errors": {"aqs": "FAIL", "brsh": "FAIL"},
+            "product-warnings": {"fltr": "OK"},
+            "module-errors": {"mflr": "OK"},
+            "module-warnings": {"wifi": "OK"},
+            "sys": "OK",
+        }
+        listener()
+        added = add_entities.call_args.args[0]
+        assert {entity._fault_code for entity in added} == {
+            "aqs",
+            "fltr",
+            "mflr",
+            "wifi",
+            "sys",
+        }
+        assert add_entities.call_args.args[1] is True
+        listener()
+        assert add_entities.call_count == 2
+
+        pure_mock_coordinator.device._faults_data["product-errors"]["pwr"] = "OK"
+        listener()
+        assert [entity._fault_code for entity in add_entities.call_args.args[0]] == [
+            "pwr"
+        ]
 
     @pytest.mark.asyncio
     async def test_async_setup_entry_minimal_sensors_for_unsupported_device(
@@ -342,12 +392,10 @@ class TestDysonFaultSensor:
         # Mock device with no fault data
         pure_mock_coordinator.device._faults_data = None
 
-        # Act - Test no data case
-        sensor._attr_available = True
-        sensor._attr_is_on = False  # No fault data means no fault
+        with patch.object(sensor, "async_write_ha_state"):
+            sensor._handle_coordinator_update()
 
-        # Assert
-        assert sensor._attr_is_on is False
+        assert sensor.is_on is None
 
 
 class TestFaultCodeUtilities:
@@ -585,12 +633,10 @@ class TestBinarySensorErrorHandling:
         # Mock device with malformed fault data
         pure_mock_coordinator.device._faults_data = "not_a_dict"  # Should be a dict
 
-        # Act - Test malformed data handling
-        sensor._attr_available = True
-        sensor._attr_is_on = False  # Should default to False on error
+        with patch.object(sensor, "async_write_ha_state"):
+            sensor._handle_coordinator_update()
 
-        # Assert - should handle gracefully
-        assert sensor._attr_is_on is False
+        assert sensor.is_on is None
 
     def test_fault_sensor_none_fault_data(self, pure_mock_coordinator):
         """Test fault sensor handles None fault data."""
@@ -605,12 +651,10 @@ class TestBinarySensorErrorHandling:
         # Mock device with None fault data
         pure_mock_coordinator.device._faults_data = None
 
-        # Act - Test None data handling
-        sensor._attr_available = True
-        sensor._attr_is_on = False  # None data means no fault
+        with patch.object(sensor, "async_write_ha_state"):
+            sensor._handle_coordinator_update()
 
-        # Assert - should handle gracefully
-        assert sensor._attr_is_on is False
+        assert sensor.is_on is None
 
 
 class TestBinarySensorIntegration:

@@ -19,7 +19,10 @@
 - **Connectivity** - Online/offline status
 - **Filter Replacement** - Alert when any filter needs changing
 - **Charging** - Battery charging status (vacuum models)
-- **Individual Fault Sensors** - Dedicated sensors for each fault type:
+- **Individual Fault Sensors** - Dedicated sensors for supported fault types.
+  A sensor is created only after the device reports its corresponding fault code;
+  if a previously reported code is missing, its state is unknown, not OK.
+  Depending on the device, these can include:
   - **Air Quality Sensor Fault** - AQS malfunction detection
   - **Filter Fault** - General filter issues
   - **HEPA Filter Fault** - HEPA filter specific problems
