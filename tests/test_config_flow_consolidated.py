@@ -9,6 +9,7 @@ This consolidated module combines all config flow testing including:
 Following pure pytest patterns for Home Assistant integration testing.
 """
 
+import logging
 from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 
 import pytest
@@ -192,6 +193,27 @@ class TestDysonConfigFlowOTPVerification:
             mock_step.return_value = {"type": FlowResultType.FORM}
             await config_flow.async_step_verify(user_input)
             mock_step.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_otp_verification_does_not_log_secrets(self, config_flow, caplog):
+        """Test the verify step keeps the password and code out of the logs."""
+        config_flow._email = "test@example.com"
+        config_flow._challenge_id = "test_challenge"
+        config_flow._cloud_client = MagicMock()
+        config_flow._cloud_client.complete_login = AsyncMock()
+
+        user_input = {"verification_code": "918273", "password": "hunter2"}
+
+        with (
+            caplog.at_level(logging.DEBUG),
+            patch.object(config_flow, "async_step_connection") as mock_step,
+        ):
+            mock_step.return_value = {"type": FlowResultType.FORM}
+            await config_flow.async_step_verify(user_input)
+
+        assert "Starting async_step_verify" in caplog.text
+        assert "hunter2" not in caplog.text
+        assert "918273" not in caplog.text
 
     @pytest.mark.asyncio
     async def test_otp_verification_invalid_code(self, config_flow):
