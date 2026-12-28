@@ -691,6 +691,8 @@ class DysonConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             DysonConnectionError,
         )
 
+        from .device_utils import mask_email
+
         errors = {}
         is_mobile = _is_cn_mobile_auth(country, credential)
 
@@ -699,7 +701,7 @@ class DysonConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             _LOGGER.info(
                 "Initiating OTP with Dyson API using %s: %s, country: %s, culture: %s",
                 auth_type,
-                credential,
+                mask_email(credential),
                 country,
                 culture,
             )
@@ -823,8 +825,8 @@ class DysonConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         """Handle the cloud account email collection step."""
         try:
             _LOGGER.info(
-                "Starting async_step_cloud_account - Dyson account email collection with user_input: %s",
-                user_input,
+                "Starting async_step_cloud_account - Dyson account email collection with fields: %s",
+                sorted(user_input) if user_input else None,
             )
             errors: dict[str, str] = {}
 
@@ -882,7 +884,8 @@ class DysonConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         """Handle manual device setup."""
         try:
             _LOGGER.info(
-                "Starting async_step_manual_device with user_input: %s", user_input
+                "Starting async_step_manual_device with fields: %s",
+                sorted(user_input) if user_input else None,
             )
             errors = {}
 
@@ -1482,7 +1485,8 @@ class DysonConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         """Handle the email verification code and password step."""
         try:
             _LOGGER.info(
-                "Starting async_step_verify (email) with user_input: %s", user_input
+                "Starting async_step_verify (email) with fields: %s",
+                sorted(user_input) if user_input else None,
             )
             errors = {}
 
@@ -1505,9 +1509,8 @@ class DysonConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     else:
                         # Complete email authentication with libdyson-rest
                         _LOGGER.debug(
-                            "Attempting complete_login with challenge_id=%s, verification_code=%s",
+                            "Attempting complete_login with challenge_id=%s",
                             self._challenge_id,
-                            verification_code,
                         )
 
                         try:
@@ -1595,7 +1598,8 @@ class DysonConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         """Handle the mobile verification code step (no password required)."""
         try:
             _LOGGER.info(
-                "Starting async_step_verify_mobile with user_input: %s", user_input
+                "Starting async_step_verify_mobile with fields: %s",
+                sorted(user_input) if user_input else None,
             )
             errors = {}
 
@@ -1615,9 +1619,8 @@ class DysonConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     else:
                         # Complete mobile authentication (no password required)
                         _LOGGER.debug(
-                            "Attempting complete_login_mobile with challenge_id=%s, verification_code=%s",
+                            "Attempting complete_login_mobile with challenge_id=%s",
                             self._challenge_id,
-                            verification_code,
                         )
 
                         try:
