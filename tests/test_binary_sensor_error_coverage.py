@@ -491,25 +491,3 @@ class TestFaultSensorErrorHandling:
 
         icon = sensor.icon
         assert icon == "mdi:air-purifier"
-
-    def test_get_fault_friendly_name_known_codes(self, mock_coordinator):
-        """Test _get_fault_friendly_name for known fault codes."""
-        known_codes = {
-            "aqs": "Air Quality Sensor",
-            "fltr": "Filter",
-            "brsh": "Brush",
-            "wifi": "WiFi Connection",
-        }
-
-        for code, expected_name in known_codes.items():
-            fault_info = {"FAIL": "Fault"}
-            sensor = DysonFaultSensor(mock_coordinator, code, fault_info)
-            assert sensor._get_fault_friendly_name() == expected_name
-
-    def test_get_fault_friendly_name_unknown_code(self, mock_coordinator):
-        """Test _get_fault_friendly_name for unknown fault code."""
-        fault_info = {"FAIL": "Fault"}
-        sensor = DysonFaultSensor(mock_coordinator, "xyz", fault_info)
-
-        name = sensor._get_fault_friendly_name()
-        assert name == "XYZ"

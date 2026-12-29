@@ -32,6 +32,7 @@ from custom_components.hass_dyson.const import (
     DEVICE_CATEGORY_ROBOT,
     DEVICE_CATEGORY_VACUUM,
     DOMAIN,
+    FAULT_TRANSLATIONS,
 )
 
 
@@ -328,12 +329,34 @@ class TestDysonFaultSensor:
         assert sensor._attr_translation_key == "fault_fltr"
         assert getattr(sensor, "_attr_name", None) is None
 
-    def test_fault_sensor_unknown_code_keeps_fallback_name(self, pure_mock_coordinator):
-        """Codes without a translated name keep the English fallback name."""
+    def test_fault_sensor_humidifier_code_uses_translation(self, pure_mock_coordinator):
+        """Supported codes without friendly names have their own translations."""
         sensor = DysonFaultSensor(pure_mock_coordinator, "cldu", {"FAIL": "x"})
 
-        assert sensor._attr_name == "Fault CLDU"
-        assert getattr(sensor, "_attr_translation_key", None) is None
+        assert sensor._attr_translation_key == "fault_cldu"
+        assert getattr(sensor, "_attr_name", None) is None
+
+    @pytest.mark.parametrize("fault_code", FAULT_TRANSLATIONS)
+    def test_supported_fault_sensor_uses_translation(
+        self, pure_mock_coordinator, fault_code
+    ):
+        """Each supported fault uses its own localized entity name."""
+        sensor = DysonFaultSensor(
+            pure_mock_coordinator, fault_code, FAULT_TRANSLATIONS[fault_code]
+        )
+
+        assert sensor._attr_translation_key == f"fault_{fault_code}"
+        assert getattr(sensor, "_attr_name", None) is None
+
+    def test_fault_sensor_unknown_code_uses_translated_template(
+        self, pure_mock_coordinator
+    ):
+        """Unrecognized codes use a localized template and the uppercase code."""
+        sensor = DysonFaultSensor(pure_mock_coordinator, "xyz", {"FAIL": "x"})
+
+        assert sensor._attr_translation_key == "fault"
+        assert sensor._attr_translation_placeholders == {"fault_code": "XYZ"}
+        assert getattr(sensor, "_attr_name", None) is None
 
     def test_fault_sensor_is_on_true(self, pure_mock_coordinator):
         """Test fault sensor reports True when fault is present."""
@@ -1390,8 +1413,10 @@ def test_fault_sensor_names_are_translated(lang: str) -> None:
     import json
     from pathlib import Path
 
-    from custom_components.hass_dyson.binary_sensor import FAULT_FRIENDLY_NAMES
-    from custom_components.hass_dyson.const import ROBOT_FAULT_SUBSYSTEMS
+    from custom_components.hass_dyson.const import (
+        FAULT_TRANSLATIONS,
+        ROBOT_FAULT_SUBSYSTEMS,
+    )
 
     path = (
         Path(__file__).parent.parent
@@ -1400,11 +1425,12 @@ def test_fault_sensor_names_are_translated(lang: str) -> None:
     binary_sensors = json.loads(path.read_text(encoding="utf-8"))["entity"][
         "binary_sensor"
     ]
-    keys = [f"fault_{code}" for code in FAULT_FRIENDLY_NAMES] + [
+    keys = [f"fault_{code}" for code in FAULT_TRANSLATIONS] + [
         f"robot_fault_{subsystem.lower()}" for subsystem in ROBOT_FAULT_SUBSYSTEMS
     ]
     for key in keys:
         assert binary_sensors[key]["name"], (lang, key)
+    assert "{fault_code}" in binary_sensors["fault"]["name"]
 
 
 def test_fault_sensor_english_names_unchanged() -> None:
@@ -1412,7 +1438,6 @@ def test_fault_sensor_english_names_unchanged() -> None:
     import json
     from pathlib import Path
 
-    from custom_components.hass_dyson.binary_sensor import FAULT_FRIENDLY_NAMES
     from custom_components.hass_dyson.const import ROBOT_FAULT_SUBSYSTEMS
 
     path = (
@@ -1422,8 +1447,9 @@ def test_fault_sensor_english_names_unchanged() -> None:
     binary_sensors = json.loads(path.read_text(encoding="utf-8"))["entity"][
         "binary_sensor"
     ]
-    for code, name in FAULT_FRIENDLY_NAMES.items():
-        assert binary_sensors[f"fault_{code}"]["name"] == f"Fault {name}"
+    assert binary_sensors["fault"]["name"].format(fault_code="XYZ") == "Fault XYZ"
+    assert binary_sensors["fault_cldu"]["name"] == "Fault CLDU"
+    assert binary_sensors["fault_etwd"]["name"] == "Fault ETWD"
     for subsystem, (friendly, _icon) in ROBOT_FAULT_SUBSYSTEMS.items():
         key = f"robot_fault_{subsystem.lower()}"
         assert binary_sensors[key]["name"] == f"Fault {friendly}"

@@ -688,6 +688,15 @@
       "fault_tnkp": {
         "name": "Fault Water Tank Status"
       },
+      "fault_cldu": {
+        "name": "Fault CLDU"
+      },
+      "fault_etwd": {
+        "name": "Fault ETWD"
+      },
+      "fault": {
+        "name": "Fault {fault_code}"
+      },
       "robot_fault_airways": {
         "name": "Fault Airways"
       },

@@ -688,6 +688,15 @@
       "fault_tnkp": {
         "name": "Défaut état du réservoir d'eau"
       },
+      "fault_cldu": {
+        "name": "Défaut CLDU"
+      },
+      "fault_etwd": {
+        "name": "Défaut ETWD"
+      },
+      "fault": {
+        "name": "Défaut {fault_code}"
+      },
       "robot_fault_airways": {
         "name": "Défaut circuit d'air"
       },
