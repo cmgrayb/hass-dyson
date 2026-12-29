@@ -10,6 +10,7 @@ Following pure pytest patterns for Home Assistant integration testing.
 """
 
 import logging
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 
 import pytest
@@ -34,6 +35,7 @@ from custom_components.hass_dyson.const import (
     CONF_MQTT_PREFIX,
     CONF_SERIAL_NUMBER,
 )
+from custom_components.hass_dyson.coordinator import DysonDataUpdateCoordinator
 
 
 @pytest.fixture
@@ -232,6 +234,120 @@ class TestDysonConfigFlowCloudAccount:
 
 class TestDysonConfigFlowOTPVerification:
     """Test OTP verification step."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("mobile", [False, True])
+    async def test_reauth_recovers_only_enabled_cloud_children(
+        self, config_flow, mobile
+    ):
+        """Either login path saves the token before recovering linked devices."""
+        account = SimpleNamespace(
+            entry_id="account",
+            data={"auth_token": "old-token", "devices": []},
+        )
+        child = SimpleNamespace(
+            entry_id="child",
+            disabled_by=None,
+            data={
+                "parent_entry_id": "account",
+                "serial_number": "TEST-ROBOT",
+                "discovery_method": "cloud",
+                "auth_token": "old-token",
+                "connection_type": "cloud_only",
+            },
+        )
+        disabled = SimpleNamespace(
+            entry_id="disabled",
+            disabled_by="user",
+            data={
+                "parent_entry_id": "account",
+                "serial_number": "DISABLED",
+                "discovery_method": "cloud",
+            },
+        )
+        other = SimpleNamespace(
+            entry_id="other",
+            disabled_by=None,
+            data={"parent_entry_id": "other-account", "discovery_method": "cloud"},
+        )
+        ble = SimpleNamespace(
+            entry_id="ble",
+            disabled_by=None,
+            data={"parent_entry_id": "account", "ble_mac": "00:11:22:33:44:55"},
+        )
+        manual = SimpleNamespace(
+            entry_id="manual",
+            disabled_by=None,
+            data={
+                "parent_entry_id": "account",
+                "serial_number": "MANUAL",
+                "discovery_method": "manual",
+            },
+        )
+        standalone = SimpleNamespace(
+            entry_id="standalone",
+            disabled_by=None,
+            data={"serial_number": "STANDALONE", "discovery_method": "cloud"},
+        )
+        config_flow.hass.config_entries.async_entries.return_value = [
+            account,
+            child,
+            disabled,
+            other,
+            ble,
+            manual,
+            standalone,
+        ]
+        config_flow.hass.config_entries.async_get_entry.return_value = account
+        coordinator = DysonDataUpdateCoordinator.__new__(DysonDataUpdateCoordinator)
+        coordinator.config_entry = child
+        coordinator.hass = config_flow.hass
+        config_flow._reauth_entry = account
+        config_flow._email = "test@example.com"
+        config_flow._challenge_id = "challenge"
+        config_flow._cloud_client = MagicMock()
+        config_flow._cloud_client.auth_token = "new-token"
+        config_flow._cloud_client.account_id = "account-uuid"
+        config_flow._cloud_client.complete_login = AsyncMock()
+        config_flow._cloud_client.complete_login_mobile = AsyncMock()
+        config_flow._cleanup_cloud_client = AsyncMock()
+
+        def update_account(entry, *, data):
+            entry.data = data
+            return {"type": FlowResultType.ABORT, "reason": "reauth_successful"}
+
+        def schedule_reload(entry_id):
+            assert account.data["auth_token"] == "new-token"
+
+        config_flow.async_update_reload_and_abort = MagicMock(
+            side_effect=update_account
+        )
+        config_flow.hass.config_entries.async_schedule_reload.side_effect = (
+            schedule_reload
+        )
+
+        with patch(
+            "custom_components.hass_dyson.coordinator.AsyncDysonClient"
+        ) as device_client:
+            await coordinator._authenticate_cloud_client()
+            assert device_client.call_args.kwargs["auth_token"] == "old-token"
+            if mobile:
+                result = await config_flow.async_step_verify_mobile(
+                    {"verification_code": "123456"}
+                )
+            else:
+                result = await config_flow.async_step_verify(
+                    {"verification_code": "123456", "password": "test-password"}
+                )
+            await coordinator._authenticate_cloud_client()
+            assert device_client.call_args.kwargs["auth_token"] == "new-token"
+
+        assert result["reason"] == "reauth_successful"
+        config_flow.hass.config_entries.async_schedule_reload.assert_called_once_with(
+            "child"
+        )
+        assert child.data["auth_token"] == "old-token"
+        assert child.data["connection_type"] == "cloud_only"
 
     @pytest.mark.asyncio
     async def test_otp_verification_success(self, config_flow):

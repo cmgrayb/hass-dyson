@@ -21,7 +21,7 @@ from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN
 from .coordinator import DysonDataUpdateCoordinator
-from .device_utils import uses_jdm_commands
+from .device_utils import get_cloud_auth_token, uses_jdm_commands
 from .entity import DysonEntity
 from .sensor import _device_product_type, _schedule_cache
 
@@ -73,7 +73,7 @@ async def async_setup_entry(
     _CALENDAR_CATEGORIES: set[str] = {"ec", "robot", "vacuum", "flrc"}
     if any(
         cat in _CALENDAR_CATEGORIES for cat in device_category
-    ) and coordinator.config_entry.data.get("auth_token"):
+    ) and get_cloud_auth_token(hass, coordinator.config_entry):
         async_add_entities([DysonScheduleCalendar(coordinator)])
 
 

@@ -1,9 +1,15 @@
 """Utility functions for device configuration and setup."""
 
+from __future__ import annotations
+
 import logging
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from homeassistant.const import CONF_USERNAME
+
+if TYPE_CHECKING:
+    from homeassistant.config_entries import ConfigEntry
+    from homeassistant.core import HomeAssistant
 
 from .const import (
     CONF_COUNTRY,
@@ -20,6 +26,16 @@ from .const import (
 )
 
 _LOGGER = logging.getLogger(__name__)
+
+
+def get_cloud_auth_token(hass: HomeAssistant, entry: ConfigEntry) -> str | None:
+    """Return the linked account's token, or the standalone device's token."""
+    parent_id = entry.data.get("parent_entry_id")
+    if parent_id:
+        parent = hass.config_entries.async_get_entry(parent_id)
+        if parent is not None:
+            return parent.data.get("auth_token")
+    return entry.data.get("auth_token")
 
 
 # ---------------------------------------------------------------------------

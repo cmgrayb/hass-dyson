@@ -58,7 +58,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import DEVICE_CATEGORY_ROBOT, DOMAIN, ROBOT_STATE_TO_HA_STATE
 from .coordinator import DysonDataUpdateCoordinator, TTLCache
-from .device_utils import mask_serial, uses_jdm_commands
+from .device_utils import get_cloud_auth_token, mask_serial, uses_jdm_commands
 from .entity import DysonEntity
 from .services import (
     _effective_current_map,
@@ -261,7 +261,7 @@ class DysonVacuumEntity(DysonEntity, StateVacuumEntity):
         # CLEAN_AREA requires a cloud auth_token to fetch the persistent map
         # (Vis Nav only). Mirror the same guard used in button.py for zone buttons.
         self._has_zone_support: bool = bool(
-            coordinator.config_entry.data.get("auth_token")
+            get_cloud_auth_token(coordinator.hass, coordinator.config_entry)
         )
         if self._has_zone_support:
             self._attr_supported_features |= VacuumEntityFeature.CLEAN_AREA

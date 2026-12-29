@@ -578,8 +578,8 @@ class DysonConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         """Complete re-authentication by updating the existing entry in place.
 
         Reads the fresh ``auth_token`` and ``account_uuid`` from the cloud
-        client and merges them into the existing entry data.  Reloads the
-        entry so the coordinator picks up the new credentials immediately.
+        client and merges them into the existing entry data. Schedules reloads
+        of the account and its enabled cloud-discovered devices.
 
         Returns:
             An ``async_update_reload_and_abort`` result that reloads the entry
@@ -609,10 +609,20 @@ class DysonConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             self._email,
             account_uuid[:8] + "..." if account_uuid else "(empty)",
         )
-        return self.async_update_reload_and_abort(
+        result = self.async_update_reload_and_abort(
             self._reauth_entry,
             data=updated_data,
         )
+        for entry in self.hass.config_entries.async_entries(DOMAIN):
+            if (
+                entry.data.get("parent_entry_id") == self._reauth_entry.entry_id
+                and entry.disabled_by is None
+                and CONF_BLE_MAC not in entry.data
+                and entry.data.get(CONF_DISCOVERY_METHOD, DISCOVERY_CLOUD)
+                == DISCOVERY_CLOUD
+            ):
+                self.hass.config_entries.async_schedule_reload(entry.entry_id)
+        return result
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None

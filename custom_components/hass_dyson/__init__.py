@@ -77,7 +77,12 @@ from .coordinator import (
     DysonCloudAccountCoordinator,
     DysonDataUpdateCoordinator,
 )
-from .device_utils import is_non_connected, mask_serial, uses_jdm_commands
+from .device_utils import (
+    get_cloud_auth_token,
+    is_non_connected,
+    mask_serial,
+    uses_jdm_commands,
+)
 from .services import (
     async_remove_cloud_services,
     async_remove_device_services_for_coordinator,
@@ -1043,15 +1048,15 @@ def _get_platforms_for_device(coordinator: DysonDataUpdateCoordinator) -> list[s
         platforms.append("update")
 
     # Add calendar platform for EC devices with cloud auth (exposes schedule events)
-    if any(
-        cat == "ec" for cat in device_category
-    ) and coordinator.config_entry.data.get("auth_token"):
+    if any(cat == "ec" for cat in device_category) and get_cloud_auth_token(
+        coordinator.hass, coordinator.config_entry
+    ):
         platforms.append("calendar")
 
     # Add calendar platform for robot vacuum devices with cloud auth (exposes schedule events)
     if any(
         cat in {"robot", "vacuum", "flrc"} for cat in device_category
-    ) and coordinator.config_entry.data.get("auth_token"):
+    ) and get_cloud_auth_token(coordinator.hass, coordinator.config_entry):
         platforms.append("calendar")
 
     # Spot+Scrub robots keep schedules on the robot: a calendar and one switch
