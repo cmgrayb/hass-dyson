@@ -71,7 +71,12 @@ from .const import (
     UnsupportedDeviceError,
 )
 from .device import DysonDevice
-from .device_utils import is_non_connected, mask_email, mask_serial
+from .device_utils import (
+    get_cloud_auth_token,
+    is_non_connected,
+    mask_email,
+    mask_serial,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -998,7 +1003,7 @@ class DysonDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     async def _authenticate_cloud_client(self):
         """Authenticate and return a cloud client."""
-        auth_token = self.config_entry.data.get("auth_token")
+        auth_token = get_cloud_auth_token(self.hass, self.config_entry)
         # Get credential (email or phone number) from config entry
         credential = self.config_entry.data.get("email")
         password = self.config_entry.data.get("password")
@@ -1095,7 +1100,7 @@ class DysonDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     return  # no credentials
                 data = await client.some_method(self.coordinator.serial_number)
         """
-        if not self.config_entry.data.get("auth_token"):
+        if not get_cloud_auth_token(self.hass, self.config_entry):
             _LOGGER.debug(
                 "No auth_token for %s — skipping REST call",
                 getattr(self, "serial_number", "unknown"),
