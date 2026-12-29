@@ -12,6 +12,7 @@ attribute.
 from __future__ import annotations
 
 import logging
+from datetime import datetime
 from typing import Any
 
 from homeassistant.components.sensor import (
@@ -20,6 +21,7 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
@@ -56,6 +58,8 @@ async def async_setup_entry(
         DysonBleVacuumPowerModeSensor(coordinator),
         DysonBleVacuumBrushBarTypeSensor(coordinator),
         DysonBleVacuumBatteryTemperatureSensor(coordinator),
+        DysonBleVacuumConnectionStateSensor(coordinator),
+        DysonBleVacuumLastSyncedSensor(coordinator),
     ]
     async_add_entities(entities)
     return True
@@ -70,9 +74,9 @@ class DysonBleVacuumEntity(CoordinatorEntity):
     @property
     def available(self) -> bool:
         """Return True when the vacuum is connected and authenticated."""
-        return (
-            self.coordinator.last_update_success is not False
-            and self.coordinator.is_connected
+        return self.coordinator.last_update_success is not False and (
+            self.coordinator.is_connected
+            or self.coordinator.intentionally_sleeping is True
         )
 
     @property
@@ -93,6 +97,54 @@ class DysonBleVacuumEntity(CoordinatorEntity):
     def _handle_coordinator_update(self) -> None:
         """Push updates to the frontend."""
         self.async_write_ha_state()
+
+
+class DysonBleVacuumConnectionStateSensor(DysonBleVacuumEntity, SensorEntity):
+    """Diagnostic state of the vacuum's BLE connection."""
+
+    _attr_device_class = SensorDeviceClass.ENUM
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_translation_key = "ble_vacuum_connection_state"
+    _attr_options = ["connected", "connecting", "sleeping", "disconnected"]
+
+    def __init__(self, coordinator: DysonBLEVacuumDataUpdateCoordinator) -> None:
+        """Initialise the connection diagnostic."""
+        super().__init__(coordinator)
+        self._attr_unique_id = f"{coordinator.serial_number}_ble_connection_state"
+
+    @property
+    def available(self) -> bool:
+        """Keep the diagnostic available when the vacuum is disconnected."""
+        return True
+
+    @property
+    def native_value(self) -> str:
+        """Return the connection state."""
+        return self.coordinator.connection_state
+
+
+class DysonBleVacuumLastSyncedSensor(DysonBleVacuumEntity, SensorEntity):
+    """Time an attribute was last received from the vacuum."""
+
+    _attr_device_class = SensorDeviceClass.TIMESTAMP
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_translation_key = "ble_vacuum_last_synced"
+
+    def __init__(self, coordinator: DysonBLEVacuumDataUpdateCoordinator) -> None:
+        """Initialise the freshness diagnostic."""
+        super().__init__(coordinator)
+        self._attr_unique_id = f"{coordinator.serial_number}_ble_last_synced"
+
+    @property
+    def available(self) -> bool:
+        """Keep the timestamp available when the vacuum is disconnected."""
+        return True
+
+    @property
+    def native_value(self) -> datetime | None:
+        """Return the time of the last received BLE attribute."""
+        value = (self.coordinator.data or {}).get("last_synced")
+        return value if isinstance(value, datetime) else None
 
 
 class DysonBleVacuumBatteryLevelSensor(DysonBleVacuumEntity, SensorEntity):

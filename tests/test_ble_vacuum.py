@@ -155,6 +155,27 @@ class TestAttributeRegistry:
             "session_active",
         } <= keys
 
+    def test_last_synced_tracks_received_attributes(self, device):
+        """Freshness changes on a known attribute, not an unknown frame."""
+        assert device.state.last_synced is None
+        device._update_attribute(b"\xde\xad", b"\x01", source="push")
+        assert device.state.last_synced is None
+        device._update_attribute(BLE_VACUUM_ATTR_BATTERY_LEVEL, b"\x5f", source="read")
+        assert device.state.last_synced is not None
+        assert device.state.last_synced.tzinfo is not None
+
+    def test_old_disconnect_callback_does_not_clear_new_client(self, device):
+        """A late callback from an intentionally closed link cannot drop a new one."""
+        old_client = MagicMock()
+        new_client = MagicMock()
+        device._client = new_client
+        device.state.connected = True
+        device.state.authenticated = True
+        device._on_bleak_disconnect(old_client)
+        assert device._client is new_client
+        assert device.state.connected
+        assert device.state.authenticated
+
 
 # ---------------------------------------------------------------------------
 # Session tracking in the device state machine

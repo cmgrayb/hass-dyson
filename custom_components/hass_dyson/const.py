@@ -940,6 +940,13 @@ ZERO_CELSIUS_IN_KELVIN: Final = 273.15
 CONF_BLE_DEVICE_KIND: Final = "ble_device_kind"
 BLE_DEVICE_KIND_LIGHT: Final = "light"
 BLE_DEVICE_KIND_VACUUM: Final = "vacuum"
+CONF_BLE_VACUUM_LOW_POWER: Final = "ble_vacuum_low_power"
+CONF_BLE_VACUUM_POLL_MINUTES: Final = "ble_vacuum_poll_minutes"
+DEFAULT_BLE_VACUUM_POLL_MINUTES: Final = 60
+BLE_VACUUM_IDLE_GRACE: Final = 300.0
+BLE_VACUUM_ADVERTISEMENT_GAP: Final = 120.0
+BLE_VACUUM_ADVERTISEMENT_COOLDOWN: Final = 300.0
+BLE_VACUUM_CONNECT_TIMEOUT: Final = 120.0
 
 # Messaging-channel message types (service 0020, characteristic 0021).
 # Attribute protocol: read / write / push-subscribe / push / subscribe-ack.

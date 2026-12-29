@@ -59,9 +59,9 @@ class _BleVacuumSwitchBase(CoordinatorEntity, SwitchEntity):
     @property
     def available(self) -> bool:
         """Return True when the vacuum is connected and authenticated."""
-        return (
-            self.coordinator.last_update_success is not False
-            and self.coordinator.is_connected
+        return self.coordinator.last_update_success is not False and (
+            self.coordinator.is_connected
+            or self.coordinator.intentionally_sleeping is True
         )
 
     @property
@@ -90,11 +90,16 @@ class _BleVacuumSwitchBase(CoordinatorEntity, SwitchEntity):
 
     async def _write(self, enabled: bool) -> None:
         """Write the toggle via the 0x93 attribute writer."""
-        if self.coordinator.ble_device is None:
+        if (
+            self.coordinator.ble_device is None
+            and self.coordinator.low_power is not True
+        ):
             return
-        ok = await self.coordinator.ble_device.write_attribute(
-            self._attr_id, bytes((0x01 if enabled else 0x00,))
-        )
+        value = bytes((0x01 if enabled else 0x00,))
+        if self.coordinator.low_power is True:
+            ok = await self.coordinator.async_write_attribute(self._attr_id, value)
+        else:
+            ok = await self.coordinator.ble_device.write_attribute(self._attr_id, value)
         if not ok:
             _LOGGER.warning(
                 "%s: machine did not confirm %s=%s",

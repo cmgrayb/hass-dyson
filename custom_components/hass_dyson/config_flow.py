@@ -8,6 +8,7 @@ import time
 from typing import Any
 from urllib.parse import urlparse
 
+import probatio
 import voluptuous as vol
 from homeassistant import config_entries
 from homeassistant.config_entries import ConfigFlowResult
@@ -27,6 +28,8 @@ from .const import (
     CONF_BLE_DEVICE_KIND,
     CONF_BLE_MAC,
     CONF_BLE_PROXY,
+    CONF_BLE_VACUUM_LOW_POWER,
+    CONF_BLE_VACUUM_POLL_MINUTES,
     CONF_COUNTRY,
     CONF_CREDENTIAL,
     CONF_CULTURE,
@@ -38,6 +41,7 @@ from .const import (
     CONF_POLL_FOR_DEVICES,
     CONF_SERIAL_NUMBER,
     DEFAULT_AUTO_ADD_DEVICES,
+    DEFAULT_BLE_VACUUM_POLL_MINUTES,
     DEFAULT_POLL_FOR_DEVICES,
     DEVICE_CATEGORY_FLRC,
     DEVICE_CATEGORY_LIGHT,
@@ -2587,8 +2591,44 @@ class DysonOptionsFlow(config_entries.OptionsFlow):
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         """Handle individual device options - go directly to connection settings since it's the only option."""
+        if self._config_entry.data.get(CONF_BLE_DEVICE_KIND) == BLE_DEVICE_KIND_VACUUM:
+            return await self.async_step_ble_vacuum_options(user_input)
         # Skip the menu and go directly to connection configuration
         return await self.async_step_device_reconfigure_connection()
+
+    async def async_step_ble_vacuum_options(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Configure the optional floor-care low-power connection mode."""
+        options = dict(self._config_entry.options)
+        if user_input is not None:
+            options.update(user_input)
+            self.hass.config_entries.async_update_entry(
+                self._config_entry, options=options
+            )
+            await self.hass.config_entries.async_reload(self._config_entry.entry_id)
+            return self.async_create_entry(title="", data=options)
+
+        return self.async_show_form(
+            step_id="ble_vacuum_options",
+            data_schema=probatio.Schema(
+                {
+                    probatio.Required(
+                        CONF_BLE_VACUUM_LOW_POWER,
+                        default=options.get(CONF_BLE_VACUUM_LOW_POWER, False),
+                    ): bool,
+                    probatio.Required(
+                        CONF_BLE_VACUUM_POLL_MINUTES,
+                        default=options.get(
+                            CONF_BLE_VACUUM_POLL_MINUTES,
+                            DEFAULT_BLE_VACUUM_POLL_MINUTES,
+                        ),
+                    ): probatio.All(
+                        probatio.Coerce(int), probatio.Range(min=0, max=1440)
+                    ),
+                }
+            ),
+        )
 
     async def async_step_device_reconfigure_connection(
         self, user_input: dict[str, Any] | None = None

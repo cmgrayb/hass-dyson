@@ -35,6 +35,7 @@ import logging
 import os
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from .ble_device import (
@@ -243,6 +244,7 @@ class BLEVacuumState:
     attributes_raw: dict[str, str] = field(default_factory=dict)
     session_active: bool = False
     last_error: str = ""
+    last_synced: datetime | None = None
 
 
 class DysonBleVacuumDevice:
@@ -334,6 +336,7 @@ class DysonBleVacuumDevice:
             "attributes_raw": dict(self.state.attributes_raw),
             "session_active": self.state.session_active,
             "last_error": self.state.last_error,
+            "last_synced": self.state.last_synced,
         }
         if self._state_callback is not None:
             self._state_callback(payload)
@@ -359,6 +362,7 @@ class DysonBleVacuumDevice:
         value = decode_attribute_value(attr_id, data)
         self.state.attributes[state_key] = value
         self._session_attrs.add(attr_id)
+        self.state.last_synced = datetime.now(UTC)
         _LOGGER.debug(
             "Attribute %s (%s) on %s = %r [%s]",
             attr_hex,
@@ -453,8 +457,10 @@ class DysonBleVacuumDevice:
         else:
             self._queue.put_nowait(("msg", message))
 
-    def _on_bleak_disconnect(self, client: Any) -> None:  # noqa: ARG002
+    def _on_bleak_disconnect(self, client: Any) -> None:
         """Handle unexpected BLE disconnect."""
+        if client is not self._client:
+            return
         _LOGGER.info(
             "BLE vacuum %s (%s) unexpectedly disconnected",
             mask_serial(self.serial_number),
@@ -1450,6 +1456,10 @@ class DysonBleVacuumDevice:
             and self._client is not None
             and getattr(self._client, "is_connected", False)
         )
+
+    def has_session_attribute(self, attr_id: bytes) -> bool:
+        """Return whether an attribute was received in the current session."""
+        return attr_id in self._session_attrs
 
     @property
     def firmware_version(self) -> str | None:

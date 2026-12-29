@@ -129,6 +129,14 @@
   },
   "options": {
     "step": {
+      "ble_vacuum_options": {
+        "title": "Verbindung zum Staubsauger",
+        "description": "Im Energiesparmodus wird die Verbindung nach fünf Minuten außerhalb der Ladestation ohne Aktivität getrennt. Das Abfrageintervall 0 deaktiviert regelmäßige Abfragen.",
+        "data": {
+          "ble_vacuum_low_power": "Energiesparmodus aktivieren",
+          "ble_vacuum_poll_minutes": "Abfrageintervall außerhalb der Ladestation (Minuten; 0 deaktiviert)"
+        }
+      },
       "init": {
         "title": "Dyson-Geräteverwaltung",
         "description": "Verwalten Sie Ihre Dyson-Geräte und Verbindungseinstellungen."
@@ -338,6 +346,18 @@
       },
       "robot_clean_progress": {
         "name": "Reinigungsfortschritt"
+      },
+      "ble_vacuum_connection_state": {
+        "name": "Verbindungsstatus",
+        "state": {
+          "connected": "Verbunden",
+          "connecting": "Verbindung wird hergestellt",
+          "sleeping": "Ruhezustand",
+          "disconnected": "Getrennt"
+        }
+      },
+      "ble_vacuum_last_synced": {
+        "name": "Zuletzt synchronisiert"
       },
       "ble_vacuum_battery_level": {
         "name": "Akkuladestand"
@@ -889,6 +909,12 @@
     }
   },
   "exceptions": {
+    "ble_vacuum_unreachable": {
+      "message": "Die Verbindung zum Staubsauger konnte nicht hergestellt werden. Aktivieren Sie ihn und versuchen Sie es erneut."
+    },
+    "ble_vacuum_write_failed": {
+      "message": "Der Staubsauger hat die Einstellung nicht bestätigt. Versuchen Sie es erneut."
+    },
     "spot_scrub_invalid_mode": {
       "message": "Dieser Reinigungsmodus wird nicht unterstützt."
     },

@@ -28,6 +28,8 @@ def fake_coordinator(data=None, connected=True):
     c = MagicMock()
     c.serial_number = SERIAL
     c.is_connected = connected
+    c.intentionally_sleeping = False
+    c.low_power = False
     c.last_update_success = True
     c.data = data or {}
     c.ble_device = None
@@ -68,6 +70,38 @@ FULL_DATA = {
 
 
 class TestVacuumSensors:
+    def test_sleeping_values_and_diagnostics(self):
+        """Intentional sleep retains values; real disconnection does not."""
+        from datetime import UTC, datetime
+
+        now = datetime.now(UTC)
+        c = fake_coordinator({**FULL_DATA, "last_synced": now}, connected=False)
+        c.intentionally_sleeping = True
+        c.connection_state = "sleeping"
+        for entity in (
+            sen_mod.DysonBleVacuumBatteryLevelSensor(c),
+            bs_mod.DysonBleVacuumSessionActiveSensor(c),
+            sel_mod.DysonBleVacuumBrushBarSpeedSelect(c),
+            sw_mod.DysonBleVacuumTaskDetectionSwitch(c),
+        ):
+            assert entity.available
+        assert sen_mod.DysonBleVacuumConnectionStateSensor(c).native_value == "sleeping"
+        assert sen_mod.DysonBleVacuumLastSyncedSensor(c).native_value == now
+        c.intentionally_sleeping = False
+        assert not sen_mod.DysonBleVacuumBatteryLevelSensor(c).available
+        assert sen_mod.DysonBleVacuumLastSyncedSensor(c).available
+
+    @pytest.mark.asyncio
+    async def test_sleeping_controls_use_coordinator(self):
+        """Low-power controls use serialized connection and write operations."""
+        c = fake_coordinator(FULL_DATA, connected=False)
+        c.low_power = True
+        c.intentionally_sleeping = True
+        c.async_write_attribute = AsyncMock(return_value=True)
+        await sel_mod.DysonBleVacuumBrushBarSpeedSelect(c).async_select_option("high")
+        await sw_mod.DysonBleVacuumTaskDetectionSwitch(c).async_turn_on()
+        assert c.async_write_attribute.await_count == 2
+
     def test_battery_level(self):
         s = sen_mod.DysonBleVacuumBatteryLevelSensor(fake_coordinator(FULL_DATA))
         assert s.native_value == 95
@@ -382,8 +416,8 @@ class TestCoverageEdges:
 
         for mod in (sen_mod, bs_mod, sel_mod, sw_mod, upd_mod):
             asyncio.run(run(mod))
-        # 4 sensors + 10 binary sensors + 3 selects + 2 switches + 1 update
-        assert len(added) == 20, [type(e).__name__ for e in added]
+        # 6 sensors + 10 binary sensors + 3 selects + 2 switches + 1 update
+        assert len(added) == 22, [type(e).__name__ for e in added]
 
 
 class TestBatteryCareSwitch:

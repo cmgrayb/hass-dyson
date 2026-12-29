@@ -71,9 +71,9 @@ class _BleVacuumSelectBase(CoordinatorEntity, SelectEntity):
     @property
     def available(self) -> bool:
         """Return True when the vacuum is connected and authenticated."""
-        return (
-            self.coordinator.last_update_success is not False
-            and self.coordinator.is_connected
+        return self.coordinator.last_update_success is not False and (
+            self.coordinator.is_connected
+            or self.coordinator.intentionally_sleeping is True
         )
 
     @property
@@ -110,7 +110,10 @@ class _BleVacuumSelectBase(CoordinatorEntity, SelectEntity):
 
     async def async_select_option(self, option: str) -> None:
         """Write the selected option to the machine."""
-        if self.coordinator.ble_device is None:
+        if (
+            self.coordinator.ble_device is None
+            and self.coordinator.low_power is not True
+        ):
             return
         # Home Assistant validates the option against `options` in the @final
         # async_handle_select_option() wrapper before reaching us, raising
@@ -120,9 +123,11 @@ class _BleVacuumSelectBase(CoordinatorEntity, SelectEntity):
         value_map = {label: value for value, label in self._options_map.items()}
         if option not in value_map:
             raise ValueError(f"Unknown option for {self._state_key}: {option!r}")
-        ok = await self.coordinator.ble_device.write_attribute(
-            self._attr_id, bytes((value_map[option],))
-        )
+        value = bytes((value_map[option],))
+        if self.coordinator.low_power is True:
+            ok = await self.coordinator.async_write_attribute(self._attr_id, value)
+        else:
+            ok = await self.coordinator.ble_device.write_attribute(self._attr_id, value)
         if not ok:
             _LOGGER.warning(
                 "%s: machine did not confirm %s=%s (write may have been rejected)",

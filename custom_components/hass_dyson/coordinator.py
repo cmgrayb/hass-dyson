@@ -32,7 +32,7 @@ if TYPE_CHECKING:
     from .ble_device import DysonBLEDevice
 
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.exceptions import ConfigEntryAuthFailed  # noqa: F401
+from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError  # noqa: F401
 from homeassistant.helpers import instance_id as ha_instance_id, issue_registry as ir
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from libdyson_rest import AsyncDysonClient
@@ -3372,6 +3372,12 @@ class DysonBLEVacuumDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]])
 
     def __init__(self, hass: HomeAssistant, config_entry) -> None:  # type: ignore
         """Initialise the BLE vacuum coordinator."""
+        from .const import (
+            CONF_BLE_VACUUM_LOW_POWER,
+            CONF_BLE_VACUUM_POLL_MINUTES,
+            DEFAULT_BLE_VACUUM_POLL_MINUTES,
+        )
+
         self.serial_number: str = config_entry.data[CONF_SERIAL_NUMBER]
         self.ble_device: Any | None = None  # DysonBleVacuumDevice at runtime
         self._config_entry = config_entry
@@ -3381,6 +3387,26 @@ class DysonBLEVacuumDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]])
         self._cloud_firmware: dict[str, Any] = {}
         self._cloud_firmware_checked_at: float = 0.0
         self._unsub_cloud_firmware: Any | None = None
+        self.low_power = (
+            config_entry.options.get(CONF_BLE_VACUUM_LOW_POWER, False) is True
+        )
+        self._poll_seconds = (
+            config_entry.options.get(
+                CONF_BLE_VACUUM_POLL_MINUTES, DEFAULT_BLE_VACUUM_POLL_MINUTES
+            )
+            * 60
+        )
+        self._sleeping = False
+        self._connecting = False
+        self._lifecycle_event = asyncio.Event()
+        self._connection_lock = asyncio.Lock()
+        self._unsub_advertisements: Any | None = None
+        self._unsub_address_advertisements: Any | None = None
+        self._last_advertisement: float | None = None
+        self._last_wake_advertisement: float | None = None
+        self._advertisement_wake = False
+        self._idle_since: float | None = None
+        self._sleep_started: float | None = None
 
         super().__init__(
             hass,
@@ -3397,6 +3423,27 @@ class DysonBLEVacuumDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]])
             self._config_entry,
             data={**self._config_entry.data, CONF_BLE_MAC: new_mac},
         )
+        if self._unsub_advertisements is not None:
+            self._register_address_advertisements(new_mac)
+
+    def _register_address_advertisements(self, address: str) -> None:
+        """Track advertisements for the current address, including nameless ones."""
+        from homeassistant.components import bluetooth
+        from homeassistant.components.bluetooth import (
+            BluetoothCallbackReplay,
+            BluetoothScanningMode,
+        )
+
+        unsubscribe = bluetooth.async_register_callback(
+            self.hass,
+            self._handle_advertisement,
+            {"address": address.upper()},
+            BluetoothScanningMode.PASSIVE,
+            replay=BluetoothCallbackReplay.DISABLED,
+        )
+        if self._unsub_address_advertisements is not None:
+            self._unsub_address_advertisements()
+        self._unsub_address_advertisements = unsubscribe
 
     async def async_setup(self) -> None:
         """Set up the coordinator: subscribe events and start BLE task."""
@@ -3459,8 +3506,30 @@ class DysonBLEVacuumDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]])
         )
 
         self._stop_event.clear()
+        if self.low_power:
+            from homeassistant.components import bluetooth
+            from homeassistant.components.bluetooth import (
+                BluetoothCallbackReplay,
+                BluetoothScanningMode,
+            )
+
+            self._unsub_advertisements = bluetooth.async_register_callback(
+                self.hass,
+                self._handle_advertisement,
+                {"local_name": self.serial_number},
+                BluetoothScanningMode.PASSIVE,
+                replay=BluetoothCallbackReplay.DISABLED,
+            )
+            try:
+                self._register_address_advertisements(mac)
+            except Exception:
+                self._unsub_advertisements()
+                self._unsub_advertisements = None
+                raise
         self._ble_task = self.hass.async_create_background_task(
-            self._ble_lifecycle_task(),
+            self._low_power_lifecycle_task()
+            if self.low_power
+            else self._ble_lifecycle_task(),
             name=f"dyson-ble-vacuum-{self.serial_number}",
         )
 
@@ -3512,6 +3581,12 @@ class DysonBLEVacuumDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]])
                 exc,
             )
         finally:
+            if self._unsub_advertisements is not None:
+                self._unsub_advertisements()
+                self._unsub_advertisements = None
+            if self._unsub_address_advertisements is not None:
+                self._unsub_address_advertisements()
+                self._unsub_address_advertisements = None
             if self._unsub_event is not None:
                 self._unsub_event()
                 self._unsub_event = None
@@ -3519,7 +3594,269 @@ class DysonBLEVacuumDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]])
                 self._unsub_cloud_firmware()
                 self._unsub_cloud_firmware = None
             if self.ble_device is not None:
-                await self.ble_device.disconnect()
+                if self.low_power:
+                    async with self._connection_lock:
+                        await self.ble_device.disconnect()
+                else:
+                    await self.ble_device.disconnect()
+
+    @property
+    def intentionally_sleeping(self) -> bool:
+        """Return whether an intentional low-power disconnect is in effect."""
+        return self.low_power and self._sleeping
+
+    @property
+    def connection_state(self) -> str:
+        """Return the diagnostic connection state."""
+        if self._connecting:
+            return "connecting"
+        if self.is_connected:
+            return "connected"
+        if self.intentionally_sleeping:
+            return "sleeping"
+        return "disconnected"
+
+    @callback
+    def _handle_advertisement(self, service_info: Any, _change: Any) -> None:
+        """Wake for a new connectable advertising burst, not every packet."""
+        from .const import (
+            BLE_VACUUM_ADVERTISEMENT_COOLDOWN,
+            BLE_VACUUM_ADVERTISEMENT_GAP,
+        )
+
+        device = self.ble_device
+        if device is None:
+            return
+        address = service_info.address.upper()
+        name_matches = (service_info.name or "").upper() == self.serial_number.upper()
+        if address != device.mac_address and not name_matches:
+            return
+        if address != device.mac_address:
+            device.mac_address = address
+            self._on_ble_mac_resolved(address)
+        now = time.monotonic()
+        previous = self._last_advertisement
+        if self._sleeping and self._sleep_started is not None:
+            previous = max(previous or self._sleep_started, self._sleep_started)
+        self._last_advertisement = now
+        if (
+            self._sleeping
+            and not self._connecting
+            and previous is not None
+            and now - previous >= BLE_VACUUM_ADVERTISEMENT_GAP
+            and (
+                self._last_wake_advertisement is None
+                or now - self._last_wake_advertisement
+                >= BLE_VACUUM_ADVERTISEMENT_COOLDOWN
+            )
+        ):
+            self._last_wake_advertisement = now
+            self._advertisement_wake = True
+            self._lifecycle_event.set()
+
+    def _current_session_is_idle(self) -> bool:
+        """Require current-session confirmation of both safety attributes."""
+        from .const import (
+            BLE_VACUUM_ATTR_CHARGER_PRESENT,
+            BLE_VACUUM_ATTR_CLEANING_SESSION_ACTIVE,
+        )
+
+        device = self.ble_device
+        if device is None or not device.is_connected:
+            return False
+        return (
+            device.has_session_attribute(BLE_VACUUM_ATTR_CHARGER_PRESENT)
+            and device.has_session_attribute(BLE_VACUUM_ATTR_CLEANING_SESSION_ACTIVE)
+            and device.state.attributes.get("charger_present") is False
+            and device.state.attributes.get("session_active") == "inactive"
+        )
+
+    async def _low_power_connect(self) -> bool:
+        """Connect once under the lifecycle lock, with a bounded timeout."""
+        from .const import BLE_VACUUM_CONNECT_TIMEOUT
+
+        device = self.ble_device
+        if device is None or self._stop_event.is_set():
+            return False
+        if device.is_connected:
+            return True
+        self._connecting = True
+        self.async_update_listeners()
+        try:
+            await asyncio.wait_for(
+                device.connect_and_authenticate(), timeout=BLE_VACUUM_CONNECT_TIMEOUT
+            )
+            if not device.is_connected:
+                raise RuntimeError("BLE connection ended during setup")
+            self._sleeping = False
+            self._idle_since = None
+            self._update_device_registry()
+            return True
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            _LOGGER.debug(
+                "BLE vacuum %s connection failed: %s: %s",
+                mask_serial(self.serial_number),
+                type(exc).__name__,
+                exc,
+            )
+            try:
+                await device.disconnect()
+            except Exception as disconnect_exc:  # noqa: BLE001
+                _LOGGER.warning(
+                    "BLE vacuum %s cleanup failed: %s",
+                    mask_serial(self.serial_number),
+                    type(disconnect_exc).__name__,
+                )
+            return False
+        finally:
+            self._connecting = False
+            self.async_update_listeners()
+            self._lifecycle_event.set()
+
+    async def _low_power_lifecycle_task(self) -> None:
+        """Manage intentional sleep separately from unexpected outages."""
+        from .const import (
+            BLE_VACUUM_ADVERTISEMENT_GAP,
+            BLE_VACUUM_IDLE_GRACE,
+            BLE_VACUUM_KEEPALIVE_INTERVAL,
+            BLE_VACUUM_RECONNECT_DELAYS,
+        )
+
+        next_poll: float | None = None
+        next_keepalive = time.monotonic() + BLE_VACUUM_KEEPALIVE_INTERVAL
+        next_retry = 0.0
+        attempt = 0
+        while not self._stop_event.is_set():
+            self._lifecycle_event.clear()
+            now = time.monotonic()
+            device = self.ble_device
+            if device is None:
+                return
+
+            if self._sleeping:
+                if next_poll is None and self._poll_seconds:
+                    next_poll = now + self._poll_seconds
+                poll_due = next_poll is not None and now >= next_poll
+                if poll_due:
+                    next_poll = now + self._poll_seconds
+                wake = self._advertisement_wake
+                self._advertisement_wake = False
+                fresh = (
+                    self._last_advertisement is not None
+                    and now - self._last_advertisement <= BLE_VACUUM_ADVERTISEMENT_GAP
+                )
+                if (wake or poll_due) and fresh:
+                    async with self._connection_lock:
+                        if self._sleeping and await self._low_power_connect():
+                            next_poll = None
+                            next_keepalive = (
+                                time.monotonic() + BLE_VACUUM_KEEPALIVE_INTERVAL
+                            )
+                timeout = max(0.0, next_poll - time.monotonic()) if next_poll else None
+            elif device.is_connected:
+                attempt = 0
+                next_poll = None
+                if self._current_session_is_idle():
+                    if self._idle_since is None:
+                        self._idle_since = now
+                    if now - self._idle_since >= BLE_VACUUM_IDLE_GRACE:
+                        async with self._connection_lock:
+                            if self._current_session_is_idle() and (
+                                self._idle_since is not None
+                                and time.monotonic() - self._idle_since
+                                >= BLE_VACUUM_IDLE_GRACE
+                            ):
+                                self._sleeping = True
+                                self._sleep_started = time.monotonic()
+                                self._advertisement_wake = False
+                                await device.disconnect()
+                                self._idle_since = None
+                                self.async_update_listeners()
+                        continue
+                else:
+                    self._idle_since = None
+                if now >= next_keepalive:
+                    async with self._connection_lock:
+                        if device.is_connected:
+                            await device.poll_state()
+                    next_keepalive = time.monotonic() + BLE_VACUUM_KEEPALIVE_INTERVAL
+                deadlines = [next_keepalive]
+                if self._idle_since is not None:
+                    deadlines.append(self._idle_since + BLE_VACUUM_IDLE_GRACE)
+                timeout = max(0.0, min(deadlines) - time.monotonic())
+            else:
+                self._idle_since = None
+                if now >= next_retry:
+                    async with self._connection_lock:
+                        connected = await self._low_power_connect()
+                    if connected:
+                        attempt = 0
+                        next_keepalive = (
+                            time.monotonic() + BLE_VACUUM_KEEPALIVE_INTERVAL
+                        )
+                        continue
+                    delay = BLE_VACUUM_RECONNECT_DELAYS[
+                        min(attempt, len(BLE_VACUUM_RECONNECT_DELAYS) - 1)
+                    ]
+                    attempt += 1
+                    next_retry = time.monotonic() + delay
+                    if attempt == 1:
+                        _LOGGER.warning(
+                            "BLE vacuum %s is disconnected; retrying in %s seconds",
+                            mask_serial(self.serial_number),
+                            delay,
+                        )
+                timeout = max(0.0, next_retry - time.monotonic())
+
+            try:
+                await asyncio.wait_for(self._lifecycle_event.wait(), timeout=timeout)
+            except TimeoutError:
+                pass
+
+    async def async_write_attribute(self, attr_id: bytes, value: bytes) -> bool:
+        """Reconnect on demand in low-power mode and write without racing sleep."""
+        device = self.ble_device
+        if not self.low_power:
+            return device is not None and await device.write_attribute(attr_id, value)
+        async with self._connection_lock:
+            if device is None or self._stop_event.is_set():
+                raise HomeAssistantError(
+                    translation_domain=DOMAIN, translation_key="ble_vacuum_unreachable"
+                )
+            if not device.is_connected:
+                if not self._sleeping or not await self._low_power_connect():
+                    raise HomeAssistantError(
+                        translation_domain=DOMAIN,
+                        translation_key="ble_vacuum_unreachable",
+                    )
+            if self._stop_event.is_set():
+                raise HomeAssistantError(
+                    translation_domain=DOMAIN, translation_key="ble_vacuum_unreachable"
+                )
+            try:
+                try:
+                    accepted = await device.write_attribute(attr_id, value)
+                except Exception as exc:  # noqa: BLE001
+                    _LOGGER.warning(
+                        "BLE vacuum %s setting could not be written: %s",
+                        mask_serial(self.serial_number),
+                        type(exc).__name__,
+                    )
+                    raise HomeAssistantError(
+                        translation_domain=DOMAIN,
+                        translation_key="ble_vacuum_write_failed",
+                    ) from exc
+                if not accepted:
+                    raise HomeAssistantError(
+                        translation_domain=DOMAIN,
+                        translation_key="ble_vacuum_write_failed",
+                    )
+                return True
+            finally:
+                self._idle_since = time.monotonic()
+                self._lifecycle_event.set()
 
     async def _ble_lifecycle_task(self) -> None:
         """Long-lived task managing the connect/reconnect loop."""
@@ -3870,6 +4207,10 @@ class DysonBLEVacuumDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]])
         if self._cloud_firmware:
             state_dict.update(self._cloud_firmware)
         self.async_set_updated_data(state_dict)
+        if self.low_power:
+            if not self._current_session_is_idle():
+                self._idle_since = None
+            self._lifecycle_event.set()
 
     async def _async_update_data(self) -> dict[str, Any]:
         """Return current data (no-op; data is pushed by the device)."""

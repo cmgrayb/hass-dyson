@@ -206,6 +206,36 @@ retrieved with `libdyson-rest` (`GET /v1/lec/<serial>/ltk`).
 
 ---
 
+## Optional low-power connection mode
+
+In the vacuum's integration options, enable **low-power mode** to disconnect
+after five minutes off the charger with no cleaning session active. It remains
+connected while charging or cleaning, and will not intentionally disconnect
+until both statuses have been confirmed in the current connection. The default
+is off, preserving the persistent connection.
+
+The off-dock polling interval defaults to 60 minutes and can be set to 1–1440
+minutes, or 0 to disable periodic checks. A check only connects if a recent
+connectable advertisement was received; Bluetooth cannot wake a vacuum that is
+asleep and not advertising. A new advertising burst can also trigger a
+connection after two minutes without advertisements and a five-minute
+advertisement wake cooldown. Continuous advertisements do not trigger repeated
+connections. An active adapter or proxy must still be in range.
+
+During intentional sleep, entities retain their last-known values, which may be
+stale. The diagnostic **Connection state** and **Last synced** sensors show
+whether the vacuum is sleeping and when a BLE attribute was last received.
+Switches and selects attempt to reconnect when used; if the vacuum cannot be
+reached or does not confirm the command, Home Assistant reports an error and
+does not queue the command. Unexpected disconnections remain unavailable.
+
+The effect on standby battery drain and the vacuum's advertising behavior
+depend on the device and have not been verified by this setting alone. Compare
+similar off-dock periods with the integration disabled, with its normal
+persistent connection, and with low-power mode enabled.
+
+---
+
 ## Write operations (selects/switches)
 
 The machine answers a `0x93` write with a `0x94` write-status response and a
@@ -288,8 +318,8 @@ speed, dust illumination and UI language are selects only.
   AppActiveStatus(INACTIVE) message — skipping either leaves the machine in a
   "foreground app attached" state in which it ignores its own buttons for a
   while.
-- Holding the BLE link is intentional and matches the app's behavior while it
-  is in the foreground; Home Assistant is safe to keep connected.
+- By default the BLE link stays connected, matching the app's foreground
+  behavior. Use the optional low-power mode if storing the vacuum off-dock.
 - The machine temporarily ignores the **MyDyson app** (and this integration)
   while a **different** BLE client is connected — one client at a time.
 

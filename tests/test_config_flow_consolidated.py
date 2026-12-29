@@ -531,6 +531,42 @@ class TestDysonOptionsFlow:
         # Don't assert the exact connection_type as it may not be present
         assert result["data"] is not None
 
+    @pytest.mark.asyncio
+    async def test_vacuum_low_power_options(self, options_flow):
+        """Vacuum options preserve other settings and accept wake-only polling."""
+        import probatio
+
+        entry = options_flow._config_entry
+        entry.data["ble_device_kind"] = "vacuum"
+        entry.options = {"other": "preserved"}
+        options_flow.hass.config_entries.async_reload = AsyncMock()
+        form = await options_flow.async_step_init()
+        assert form["step_id"] == "ble_vacuum_options"
+        schema = form["data_schema"]
+        values = {
+            "ble_vacuum_low_power": True,
+            "ble_vacuum_poll_minutes": 0,
+        }
+        assert schema({}) == {
+            "ble_vacuum_low_power": False,
+            "ble_vacuum_poll_minutes": 60,
+        }
+        assert schema(values) == values
+        assert schema({**values, "ble_vacuum_poll_minutes": 1})
+        assert schema({**values, "ble_vacuum_poll_minutes": 1440})
+        with pytest.raises(probatio.Invalid):
+            schema({**values, "ble_vacuum_poll_minutes": 1441})
+        with pytest.raises(probatio.Invalid):
+            schema({**values, "ble_vacuum_poll_minutes": -1})
+        result = await options_flow.async_step_ble_vacuum_options(values)
+        assert result["data"] == {**values, "other": "preserved"}
+        options_flow.hass.config_entries.async_update_entry.assert_called_once_with(
+            entry, options=result["data"]
+        )
+        options_flow.hass.config_entries.async_reload.assert_awaited_once_with(
+            entry.entry_id
+        )
+
 
 class TestDysonConfigFlowHelpers:
     """Test helper functions."""

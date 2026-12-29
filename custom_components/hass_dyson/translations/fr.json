@@ -129,6 +129,14 @@
   },
   "options": {
     "step": {
+      "ble_vacuum_options": {
+        "title": "Connexion de l'aspirateur",
+        "description": "En mode économie d'énergie, la connexion est coupée après cinq minutes sans activité hors de la station. Un intervalle de 0 désactive les vérifications périodiques.",
+        "data": {
+          "ble_vacuum_low_power": "Activer le mode économie d'énergie",
+          "ble_vacuum_poll_minutes": "Intervalle de vérification hors station (minutes ; 0 désactive)"
+        }
+      },
       "init": {
         "title": "Gestion des appareils Dyson",
         "description": "Gérez vos appareils Dyson et les paramètres de connexion."
@@ -338,6 +346,18 @@
       },
       "robot_clean_progress": {
         "name": "Progression du nettoyage"
+      },
+      "ble_vacuum_connection_state": {
+        "name": "État de la connexion",
+        "state": {
+          "connected": "Connecté",
+          "connecting": "Connexion en cours",
+          "sleeping": "En veille",
+          "disconnected": "Déconnecté"
+        }
+      },
+      "ble_vacuum_last_synced": {
+        "name": "Dernière synchronisation"
       },
       "ble_vacuum_battery_level": {
         "name": "Niveau de batterie"
@@ -889,6 +909,12 @@
     }
   },
   "exceptions": {
+    "ble_vacuum_unreachable": {
+      "message": "Impossible de se connecter à l'aspirateur. Réveillez-le et réessayez."
+    },
+    "ble_vacuum_write_failed": {
+      "message": "L'aspirateur n'a pas confirmé le réglage. Réessayez."
+    },
     "spot_scrub_invalid_mode": {
       "message": "Ce mode de nettoyage n'est pas pris en charge."
     },

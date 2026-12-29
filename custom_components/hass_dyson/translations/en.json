@@ -129,6 +129,14 @@
   },
   "options": {
     "step": {
+      "ble_vacuum_options": {
+        "title": "Floor-care connection",
+        "description": "In low-power mode, disconnect after five minutes off the dock and idle. Set the polling interval to 0 to reconnect only on wake or when using a control.",
+        "data": {
+          "ble_vacuum_low_power": "Enable low-power mode",
+          "ble_vacuum_poll_minutes": "Off-dock polling interval (minutes; 0 disables)"
+        }
+      },
       "init": {
         "title": "Dyson Device Management",
         "description": "Manage your Dyson devices and connection settings."
@@ -338,6 +346,18 @@
       },
       "scheduled_events": {
         "name": "Scheduled Events"
+      },
+      "ble_vacuum_connection_state": {
+        "name": "Connection state",
+        "state": {
+          "connected": "Connected",
+          "connecting": "Connecting",
+          "sleeping": "Sleeping",
+          "disconnected": "Disconnected"
+        }
+      },
+      "ble_vacuum_last_synced": {
+        "name": "Last synced"
       },
       "ble_vacuum_battery_level": {
         "name": "Battery Level"
@@ -889,6 +909,12 @@
     }
   },
   "exceptions": {
+    "ble_vacuum_unreachable": {
+      "message": "Could not connect to the vacuum. Wake it and try again."
+    },
+    "ble_vacuum_write_failed": {
+      "message": "The vacuum did not confirm the setting. Try again."
+    },
     "spot_scrub_invalid_mode": {
       "message": "This cleaning mode is not supported."
     },

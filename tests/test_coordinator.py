@@ -1952,3 +1952,397 @@ class TestBleCoordinatorCloudFirmwareExpiry:
         coord._cloud_firmware = {}
         coord._publish_cloud_firmware()
         assert published == []
+
+
+class TestBleVacuumLowPower:
+    """Exercise sleep, wake and on-demand writes without BLE hardware."""
+
+    @staticmethod
+    def coordinator():
+        from unittest.mock import AsyncMock, MagicMock, patch
+
+        from custom_components.hass_dyson.const import (
+            BLE_VACUUM_ATTR_CHARGER_PRESENT,
+            BLE_VACUUM_ATTR_CLEANING_SESSION_ACTIVE,
+        )
+        from custom_components.hass_dyson.coordinator import (
+            DysonBLEVacuumDataUpdateCoordinator,
+        )
+
+        entry = MagicMock()
+        entry.data = {"serial_number": "7RD-EU-TEST0000X"}
+        entry.options = {"ble_vacuum_low_power": True, "ble_vacuum_poll_minutes": 0}
+        with patch(
+            "custom_components.hass_dyson.coordinator.DataUpdateCoordinator.__init__"
+        ):
+            coord = DysonBLEVacuumDataUpdateCoordinator(MagicMock(), entry)
+        coord.hass = MagicMock()
+        coord.async_update_listeners = MagicMock()
+        coord.async_set_updated_data = MagicMock()
+        coord._update_device_registry = MagicMock()
+        device = MagicMock()
+        device.mac_address = "AA:BB:CC:DD:EE:FF"
+        device.is_connected = True
+        device.state.attributes = {
+            "charger_present": False,
+            "session_active": "inactive",
+        }
+        device.received = {
+            BLE_VACUUM_ATTR_CHARGER_PRESENT,
+            BLE_VACUUM_ATTR_CLEANING_SESSION_ACTIVE,
+        }
+        device.has_session_attribute.side_effect = lambda attr: attr in device.received
+
+        async def connect():
+            device.is_connected = True
+
+        async def disconnect():
+            device.is_connected = False
+
+        device.connect_and_authenticate = AsyncMock(side_effect=connect)
+        device.disconnect = AsyncMock(side_effect=disconnect)
+        device.poll_state = AsyncMock()
+        device.write_attribute = AsyncMock(return_value=True)
+        coord.ble_device = device
+        return coord
+
+    def test_idle_requires_both_current_session_attributes(self):
+        from custom_components.hass_dyson.const import (
+            BLE_VACUUM_ATTR_CHARGER_PRESENT,
+        )
+
+        coord = self.coordinator()
+        device = coord.ble_device
+        assert coord._current_session_is_idle()
+        device.received.remove(BLE_VACUUM_ATTR_CHARGER_PRESENT)
+        assert not coord._current_session_is_idle()
+        device.received.add(BLE_VACUUM_ATTR_CHARGER_PRESENT)
+        device.state.attributes["charger_present"] = True
+        assert not coord._current_session_is_idle()
+        device.state.attributes["charger_present"] = False
+        device.state.attributes["session_active"] = "active"
+        assert not coord._current_session_is_idle()
+        device.state.attributes["session_active"] = "unknown"
+        assert not coord._current_session_is_idle()
+
+    @pytest.mark.asyncio
+    async def test_idle_disconnects_without_reconnect_loop(self, monkeypatch):
+        import asyncio
+
+        from custom_components.hass_dyson import const
+
+        monkeypatch.setattr(const, "BLE_VACUUM_IDLE_GRACE", 0.02)
+        coord = self.coordinator()
+        task = asyncio.create_task(coord._low_power_lifecycle_task())
+        await asyncio.sleep(0.08)
+        assert coord.intentionally_sleeping
+        assert coord.connection_state == "sleeping"
+        coord.ble_device.disconnect.assert_awaited_once()
+        coord.ble_device.connect_and_authenticate.assert_not_awaited()
+        coord._stop_event.set()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    @pytest.mark.asyncio
+    async def test_activity_cancels_idle_grace(self, monkeypatch):
+        import asyncio
+
+        from custom_components.hass_dyson import const
+
+        monkeypatch.setattr(const, "BLE_VACUUM_IDLE_GRACE", 0.08)
+        coord = self.coordinator()
+        task = asyncio.create_task(coord._low_power_lifecycle_task())
+        await asyncio.sleep(0.03)
+        coord.ble_device.state.attributes["session_active"] = "active"
+        coord._handle_state_update({"attributes": coord.ble_device.state.attributes})
+        await asyncio.sleep(0.1)
+        assert not coord.intentionally_sleeping
+        coord.ble_device.disconnect.assert_not_awaited()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    def test_advertisement_gap_cooldown_and_address_rotation(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        coord = self.coordinator()
+        coord._sleeping = True
+        coord._sleep_started = 100.0
+        info = SimpleNamespace(address="AA:BB:CC:DD:EE:FF", name=None)
+        with patch("custom_components.hass_dyson.coordinator.time") as clock:
+            clock.monotonic.return_value = 150.0
+            coord._handle_advertisement(info, None)
+            assert not coord._advertisement_wake
+            clock.monotonic.return_value = 269.0
+            coord._handle_advertisement(info, None)
+            assert not coord._advertisement_wake
+            clock.monotonic.return_value = 390.0
+            coord._handle_advertisement(info, None)
+            assert coord._advertisement_wake
+            coord._advertisement_wake = False
+            clock.monotonic.return_value = 511.0
+            coord._handle_advertisement(info, None)
+            assert not coord._advertisement_wake
+            clock.monotonic.return_value = 700.0
+            rotated = SimpleNamespace(
+                address="11:22:33:44:55:66", name=coord.serial_number
+            )
+            coord._handle_advertisement(rotated, None)
+            assert coord._advertisement_wake
+            assert coord.ble_device.mac_address == rotated.address
+            coord.hass.config_entries.async_update_entry.assert_called_once()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("fresh", [True, False])
+    async def test_poll_requires_recent_advertisement(self, fresh, monkeypatch):
+        import asyncio
+        import time
+
+        from custom_components.hass_dyson import const
+
+        monkeypatch.setattr(const, "BLE_VACUUM_IDLE_GRACE", 10.0)
+        coord = self.coordinator()
+        coord._poll_seconds = 0.02
+        coord._sleeping = True
+        coord.ble_device.is_connected = False
+        coord._last_advertisement = time.monotonic() - (1 if fresh else 1000)
+        task = asyncio.create_task(coord._low_power_lifecycle_task())
+        await asyncio.sleep(0.06)
+        if fresh:
+            coord.ble_device.connect_and_authenticate.assert_awaited_once()
+            assert coord.connection_state == "connected"
+        else:
+            coord.ble_device.connect_and_authenticate.assert_not_awaited()
+            assert coord.intentionally_sleeping
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    @pytest.mark.asyncio
+    async def test_failed_sleep_wake_does_not_enter_retry_loop(self):
+        import asyncio
+        import time
+        from unittest.mock import AsyncMock
+
+        coord = self.coordinator()
+        coord._sleeping = True
+        coord.ble_device.is_connected = False
+        coord._last_advertisement = time.monotonic()
+        coord._advertisement_wake = True
+        coord.ble_device.connect_and_authenticate = AsyncMock(
+            side_effect=RuntimeError("unreachable")
+        )
+        task = asyncio.create_task(coord._low_power_lifecycle_task())
+        await asyncio.sleep(0.05)
+        coord.ble_device.connect_and_authenticate.assert_awaited_once()
+        assert coord.intentionally_sleeping
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    @pytest.mark.asyncio
+    async def test_unexpected_disconnect_retries(self, monkeypatch):
+        import asyncio
+        from unittest.mock import AsyncMock
+
+        from custom_components.hass_dyson import const
+
+        monkeypatch.setattr(const, "BLE_VACUUM_RECONNECT_DELAYS", [0.01])
+        coord = self.coordinator()
+        coord.ble_device.is_connected = False
+        coord.ble_device.connect_and_authenticate = AsyncMock(
+            side_effect=RuntimeError("unreachable")
+        )
+        task = asyncio.create_task(coord._low_power_lifecycle_task())
+        await asyncio.sleep(0.05)
+        assert coord.ble_device.connect_and_authenticate.await_count >= 2
+        assert not coord.intentionally_sleeping
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    @pytest.mark.asyncio
+    async def test_shutdown_unregisters_callback_and_waits_for_write(self):
+        import asyncio
+        from unittest.mock import AsyncMock, MagicMock
+
+        coord = self.coordinator()
+        coord._unsub_advertisements = MagicMock()
+        entered = asyncio.Event()
+        release = asyncio.Event()
+
+        async def write(_attr, _value):
+            entered.set()
+            await release.wait()
+            return True
+
+        coord.ble_device.write_attribute = AsyncMock(side_effect=write)
+        write_task = asyncio.create_task(coord.async_write_attribute(b"\x01", b"\x01"))
+        await entered.wait()
+        shutdown_task = asyncio.create_task(coord.async_shutdown())
+        await asyncio.sleep(0)
+        coord.ble_device.disconnect.assert_not_awaited()
+        release.set()
+        assert await write_task
+        await shutdown_task
+        coord.ble_device.disconnect.assert_awaited_once()
+        assert coord._unsub_advertisements is None
+
+    @pytest.mark.asyncio
+    async def test_shutdown_during_connect_prevents_new_write(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+
+        from homeassistant.exceptions import HomeAssistantError
+
+        coord = self.coordinator()
+        coord._sleeping = True
+        coord.ble_device.is_connected = False
+        entered = asyncio.Event()
+        release = asyncio.Event()
+
+        async def connect():
+            entered.set()
+            await release.wait()
+            coord.ble_device.is_connected = True
+
+        coord.ble_device.connect_and_authenticate = AsyncMock(side_effect=connect)
+        write_task = asyncio.create_task(coord.async_write_attribute(b"\x01", b"\x01"))
+        await entered.wait()
+        shutdown_task = asyncio.create_task(coord.async_shutdown())
+        await asyncio.sleep(0)
+        release.set()
+        with pytest.raises(HomeAssistantError):
+            await write_task
+        await shutdown_task
+        coord.ble_device.write_attribute.assert_not_awaited()
+        coord.ble_device.disconnect.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_setup_registers_fresh_connectable_advertisements(self):
+        import asyncio
+        import sys
+        from unittest.mock import AsyncMock, MagicMock, call, patch, sentinel
+
+        import homeassistant.components as components
+
+        bluetooth = MagicMock()
+        bluetooth.BluetoothScanningMode.PASSIVE = sentinel.passive
+        bluetooth.BluetoothCallbackReplay.DISABLED = sentinel.disabled
+        coord = self.coordinator()
+        coord._config_entry.data["ble_mac"] = "AA:BB:CC:DD:EE:FF"
+        coord.hass.async_create_background_task.side_effect = lambda coro, name: (
+            asyncio.create_task(coro, name=name)
+        )
+        coord.hass.async_create_task.side_effect = lambda coro: asyncio.create_task(
+            coro
+        )
+        coord._async_cloud_firmware_tick = AsyncMock()
+        cancel_advertisements = MagicMock()
+        cancel_address = MagicMock()
+        cancel_rotated_address = MagicMock()
+        cancel_firmware = MagicMock()
+        with (
+            patch.dict(sys.modules, {"homeassistant.components.bluetooth": bluetooth}),
+            patch.object(components, "bluetooth", bluetooth, create=True),
+            patch.object(
+                bluetooth,
+                "async_register_callback",
+                side_effect=[
+                    cancel_advertisements,
+                    cancel_address,
+                    cancel_rotated_address,
+                ],
+            ) as register,
+            patch(
+                "homeassistant.helpers.event.async_track_time_interval",
+                return_value=cancel_firmware,
+            ),
+            patch(
+                "custom_components.hass_dyson.ble_vacuum.DysonBleVacuumDevice"
+            ) as device_class,
+        ):
+            device_class.return_value = coord.ble_device
+            await coord.async_setup()
+            register.assert_has_calls(
+                [
+                    call(
+                        coord.hass,
+                        coord._handle_advertisement,
+                        {"local_name": coord.serial_number},
+                        sentinel.passive,
+                        replay=sentinel.disabled,
+                    ),
+                    call(
+                        coord.hass,
+                        coord._handle_advertisement,
+                        {"address": "AA:BB:CC:DD:EE:FF"},
+                        sentinel.passive,
+                        replay=sentinel.disabled,
+                    ),
+                ]
+            )
+            from types import SimpleNamespace
+
+            coord._handle_advertisement(
+                SimpleNamespace(address="11:22:33:44:55:66", name=coord.serial_number),
+                None,
+            )
+            cancel_address.assert_called_once()
+            register.assert_called_with(
+                coord.hass,
+                coord._handle_advertisement,
+                {"address": "11:22:33:44:55:66"},
+                sentinel.passive,
+                replay=sentinel.disabled,
+            )
+            await coord.async_shutdown()
+        cancel_advertisements.assert_called_once()
+        cancel_address.assert_called_once()
+        cancel_rotated_address.assert_called_once()
+        cancel_firmware.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_concurrent_writes_share_connection(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+
+        coord = self.coordinator()
+        coord._sleeping = True
+        coord.ble_device.is_connected = False
+
+        async def connect():
+            await asyncio.sleep(0.01)
+            coord.ble_device.is_connected = True
+
+        coord.ble_device.connect_and_authenticate = AsyncMock(side_effect=connect)
+        assert await asyncio.gather(
+            coord.async_write_attribute(b"\x01", b"\x01"),
+            coord.async_write_attribute(b"\x02", b"\x00"),
+        ) == [True, True]
+        coord.ble_device.connect_and_authenticate.assert_awaited_once()
+        assert coord.ble_device.write_attribute.await_count == 2
+        assert not coord.intentionally_sleeping
+
+    @pytest.mark.asyncio
+    async def test_write_failures_are_reported(self):
+        from unittest.mock import AsyncMock
+
+        from homeassistant.exceptions import HomeAssistantError
+
+        coord = self.coordinator()
+        coord._sleeping = True
+        coord.ble_device.is_connected = False
+        coord.ble_device.connect_and_authenticate = AsyncMock(
+            side_effect=RuntimeError("unreachable")
+        )
+        with pytest.raises(HomeAssistantError):
+            await coord.async_write_attribute(b"\x01", b"\x01")
+        assert coord.intentionally_sleeping
+        coord.ble_device.write_attribute.assert_not_awaited()
+        coord.ble_device.is_connected = True
+        coord.ble_device.write_attribute.return_value = False
+        with pytest.raises(HomeAssistantError):
+            await coord.async_write_attribute(b"\x01", b"\x01")

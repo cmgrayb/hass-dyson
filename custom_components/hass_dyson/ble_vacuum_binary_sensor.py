@@ -59,9 +59,9 @@ class DysonBleVacuumBinarySensorBase(CoordinatorEntity, BinarySensorEntity):
     @property
     def available(self) -> bool:
         """Return True when the vacuum is connected and authenticated."""
-        return (
-            self.coordinator.last_update_success is not False
-            and self.coordinator.is_connected
+        return self.coordinator.last_update_success is not False and (
+            self.coordinator.is_connected
+            or self.coordinator.intentionally_sleeping is True
         )
 
     @property
