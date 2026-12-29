@@ -892,6 +892,7 @@ class TestDysonDataUpdateCoordinatorCloudSetup:
             mock_config_entry = MagicMock()
             mock_config_entry.data = {CONF_SERIAL_NUMBER: "TEST123456"}
             coordinator.config_entry = mock_config_entry
+            coordinator.hass = MagicMock()
 
             with pytest.raises(UpdateFailed, match="Missing cloud credentials"):
                 await coordinator._authenticate_cloud_client()

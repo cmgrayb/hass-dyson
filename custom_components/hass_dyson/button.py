@@ -18,6 +18,7 @@ from libdyson_rest.models import PersistentMapMeta, ZoneMeta
 
 from .const import DEVICE_CATEGORY_ROBOT, DOMAIN, ROBOT_MSG_MAP_MANIFEST_UPDATED
 from .coordinator import DysonDataUpdateCoordinator
+from .device_utils import get_cloud_auth_token
 from .entity import DysonEntity
 
 _LOGGER = logging.getLogger(__name__)
@@ -101,7 +102,7 @@ async def async_setup_entry(
     is_robot = any(
         cat == DEVICE_CATEGORY_ROBOT for cat in (coordinator.device_category or [])
     )
-    has_token = bool(coordinator.config_entry.data.get("auth_token"))
+    has_token = bool(get_cloud_auth_token(hass, coordinator.config_entry))
 
     if not (is_robot and has_token):
         non_robot_entities: list[ButtonEntity] = [DysonReconnectButton(coordinator)]
