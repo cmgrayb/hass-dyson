@@ -188,8 +188,8 @@ class TestDysonClimateEntity:
 
         # Humidity settings
         assert entity._attr_min_humidity == 30
-        assert entity._attr_max_humidity == 50
-        assert entity._attr_target_humidity_step == 1
+        assert entity._attr_max_humidity == 70
+        assert entity._attr_target_humidity_step == 10
 
         # HVAC modes (humidifier device)
         expected_hvac_modes = [HVACMode.OFF, HVACMode.FAN_ONLY]
@@ -649,20 +649,29 @@ class TestDysonClimateEntity:
         mock_coordinator.device.set_humidifier_mode.assert_called_once_with(False)
 
     @pytest.mark.asyncio
-    async def test_async_set_humidity(self, mock_coordinator):
-        """Test setting target humidity."""
+    @pytest.mark.parametrize(
+        ("requested", "sent"), [(30, 30), (44, 40), (45, 50), (70, 70)]
+    )
+    async def test_async_set_humidity(self, mock_coordinator, requested, sent):
+        """The target reaches the device, in its 10% steps.
+
+        Home Assistant does not raise when a service call targets an entity that
+        does not exist, so the call has to go to the device itself.
+        """
         # Arrange
         mock_coordinator.device_capabilities = ["Humidifier"]
         entity = DysonClimateEntity(mock_coordinator)
         entity.hass = MagicMock()
+        entity.hass.services.async_call = AsyncMock(return_value=None)
         entity.async_write_ha_state = MagicMock()
         mock_coordinator.device.set_target_humidity = AsyncMock()
 
         # Act
-        await entity.async_set_humidity(45)
+        await entity.async_set_humidity(requested)
 
         # Assert
-        mock_coordinator.device.set_target_humidity.assert_called_once_with(45)
+        mock_coordinator.device.set_target_humidity.assert_called_once_with(sent)
+        assert entity._attr_target_humidity == sent
 
     @pytest.mark.asyncio
     async def test_async_set_humidity_without_capability(self, mock_coordinator):
