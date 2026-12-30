@@ -17,7 +17,11 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import DOMAIN
 from .coordinator import DysonDataUpdateCoordinator
-from .device_utils import humidifier_target_humidity, mask_serial
+from .device_utils import (
+    humidifier_current_humidity,
+    humidifier_target_humidity,
+    mask_serial,
+)
 from .entity import DysonEntity
 
 _LOGGER = logging.getLogger(__name__)
@@ -132,19 +136,10 @@ class DysonHumidifierEntity(DysonEntity, HumidifierEntity):  # type: ignore[misc
         if not self.coordinator.device:
             return
 
-        # Current humidity (if available)
-        current_humidity = self.coordinator.device.get_state_value(
-            device_data, "humi", "0000"
+        # Current humidity (if available), same source as the humidity sensor
+        self._attr_current_humidity = humidifier_current_humidity(
+            self.coordinator.data.get("environmental-data", {})
         )
-        try:
-            humidity_percent = int(current_humidity)
-            # Only set humidity if we have a valid reading (not default 0000)
-            if current_humidity != "0000" and humidity_percent > 0:
-                self._attr_current_humidity = humidity_percent
-            else:
-                self._attr_current_humidity = None
-        except ValueError, TypeError:
-            self._attr_current_humidity = None
 
         # Target humidity: rect in auto mode, humt otherwise
         target_humidity = humidifier_target_humidity(device_data)
@@ -325,6 +320,7 @@ class DysonHumidifierEntity(DysonEntity, HumidifierEntity):  # type: ignore[misc
             return None
 
         device_data = self.coordinator.data.get("product-state", {})
+        environmental_data = self.coordinator.data.get("environmental-data", {})
 
         attributes: dict[str, Any] = {}
 
@@ -336,7 +332,7 @@ class DysonHumidifierEntity(DysonEntity, HumidifierEntity):  # type: ignore[misc
             device_data, "haut", "OFF"
         )
         current_humidity_raw = self.coordinator.device.get_state_value(
-            device_data, "humi", "0000"
+            environmental_data, "hact", "0000"
         )
         target_humidity_raw = self.coordinator.device.get_state_value(
             device_data, "humt", "0040"

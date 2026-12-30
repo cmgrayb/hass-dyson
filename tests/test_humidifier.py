@@ -89,9 +89,9 @@ class TestDysonHumidifierEntity:
         pure_mock_coordinator.data["product-state"] = {
             "hume": "HUMD",
             "haut": "OFF",
-            "humi": "0045",
             "humt": "0040",
         }
+        pure_mock_coordinator.data["environmental-data"] = {"hact": "0045"}
         humidifier = pure_mock_sensor_entity(
             DysonHumidifierEntity, pure_mock_coordinator
         )
@@ -114,11 +114,11 @@ class TestDysonHumidifierEntity:
         pure_mock_coordinator.data["product-state"] = {
             "hume": "HUMD",
             "haut": "ON",
-            "humi": "0050",
             "humt": "0045",
             "rect": "0035",
             "msta": "OFF",
         }
+        pure_mock_coordinator.data["environmental-data"] = {"hact": "0050"}
         humidifier = pure_mock_sensor_entity(
             DysonHumidifierEntity, pure_mock_coordinator
         )
@@ -196,7 +196,6 @@ class TestDysonHumidifierEntity:
         pure_mock_coordinator.data["product-state"] = {
             "hume": "OFF",
             "haut": "OFF",
-            "humi": "0042",
             "humt": "0040",
         }
         humidifier = pure_mock_sensor_entity(
@@ -215,9 +214,9 @@ class TestDysonHumidifierEntity:
         pure_mock_coordinator.data["product-state"] = {
             "hume": "HUMD",
             "haut": "OFF",
-            "humi": "0000",  # Invalid
             "humt": "0000",  # Invalid
         }
+        pure_mock_coordinator.data["environmental-data"] = {"hact": "0000"}  # Invalid
         humidifier = pure_mock_sensor_entity(
             DysonHumidifierEntity, pure_mock_coordinator
         )
@@ -400,9 +399,9 @@ class TestDysonHumidifierEntity:
         pure_mock_coordinator.data["product-state"] = {
             "hume": "HUMD",
             "haut": "OFF",
-            "humi": "0045",
             "humt": "0040",
         }
+        pure_mock_coordinator.data["environmental-data"] = {"hact": "0045"}
         humidifier = pure_mock_sensor_entity(
             DysonHumidifierEntity, pure_mock_coordinator
         )
@@ -439,9 +438,9 @@ class TestHumidifierEdgeCases:
         pure_mock_coordinator.data["product-state"] = {
             "hume": "HUMD",
             "haut": "OFF",
-            "humi": "0030",
             "humt": "0030",
         }
+        pure_mock_coordinator.data["environmental-data"] = {"hact": "0030"}
         humidifier = pure_mock_sensor_entity(
             DysonHumidifierEntity, pure_mock_coordinator
         )
@@ -455,9 +454,9 @@ class TestHumidifierEdgeCases:
         pure_mock_coordinator.data["product-state"] = {
             "hume": "HUMD",
             "haut": "OFF",
-            "humi": "0050",
             "humt": "0050",
         }
+        pure_mock_coordinator.data["environmental-data"] = {"hact": "0050"}
 
         humidifier._handle_coordinator_update()
 
@@ -470,7 +469,6 @@ class TestHumidifierEdgeCases:
         pure_mock_coordinator.data["product-state"] = {
             "hume": "HUMD",
             "haut": "ON",
-            "humi": "0045",
             "humt": "0040",
         }
         humidifier = pure_mock_sensor_entity(
