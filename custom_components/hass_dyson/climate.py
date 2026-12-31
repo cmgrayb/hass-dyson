@@ -139,10 +139,10 @@ class DysonClimateEntity(DysonEntity, ClimateEntity):  # type: ignore[misc]
             self._default_target_temperature,
         ) = HEATER_TEMPERATURE_SETTINGS[self._attr_native_temperature_unit]
 
-        # Humidity settings
+        # Humidity settings, same range and steps as the humidifier entity
         self._attr_min_humidity = 30
-        self._attr_max_humidity = 50  # Based on humt range 0030-0050
-        self._attr_target_humidity_step = 1
+        self._attr_max_humidity = 70
+        self._attr_target_humidity_step = 10
 
         # HVAC modes based on device capabilities
         hvac_modes = [HVACMode.OFF, HVACMode.FAN_ONLY]
@@ -551,39 +551,21 @@ class DysonClimateEntity(DysonEntity, ClimateEntity):  # type: ignore[misc]
             )
 
     async def async_set_humidity(self, humidity: int) -> None:
-        """Set new target humidity through humidifier entity (compatibility layer)."""
+        """Set new target humidity (rounded to nearest 10% increment)."""
         if (
             not self.coordinator.device
             or "Humidifier" not in self.coordinator.device_capabilities
         ):
             return
 
+        # Halves round up, like DysonHumidifierEntity.async_set_humidity
+        humidity = (int(humidity) + 5) // 10 * 10
+
         try:
-            # Control humidifier entity through Home Assistant service
-            humidifier_entity_id = f"humidifier.{self.coordinator.serial_number.lower().replace('-', '_')}_humidifier"
-            try:
-                await self.hass.services.async_call(
-                    "humidifier",
-                    "set_humidity",
-                    {"entity_id": humidifier_entity_id, "humidity": humidity},
-                    blocking=True,
-                )
-                _LOGGER.debug(
-                    "Set humidity to %s%% via humidifier entity %s",
-                    humidity,
-                    humidifier_entity_id,
-                )
-            except Exception as err:
-                _LOGGER.warning(
-                    "Could not control humidifier entity %s, falling back to direct device control: %s",
-                    humidifier_entity_id,
-                    err,
-                )
-                # Fallback to direct device control if humidifier entity not available
-                await self.coordinator.device.set_target_humidity(humidity)
+            await self.coordinator.device.set_target_humidity(humidity)
 
             # Update local state immediately for responsive UI
-            self._attr_target_humidity = int(humidity)
+            self._attr_target_humidity = humidity
             self.async_write_ha_state()
 
             _LOGGER.debug(
