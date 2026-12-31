@@ -94,7 +94,7 @@ from .const import (
     ROBOT_NUMERIC_FAULT_NAMES,
 )
 from .coordinator import DysonDataUpdateCoordinator, TTLCache
-from .device_utils import mask_serial, uses_jdm_commands
+from .device_utils import get_cloud_auth_token, mask_serial, uses_jdm_commands
 from .entity import DysonEntity
 from .spot_scrub_coverage import get_coverage_recorder, zone_at
 from .vacuum import _clean_maps_cache, fetch_clean_maps
@@ -1266,7 +1266,9 @@ async def async_setup_entry(  # noqa: C901
                 )
                 entities.append(DysonVOCSensor(coordinator))
 
-            if "hchr" in env_data or "hcho" in env_data:
+            hchr_val = env_data.get("hchr")
+            hcho_val = env_data.get("hcho")
+            if (hchr_val and hchr_val != "NONE") or (hcho_val and hcho_val != "NONE"):
                 _LOGGER.debug(
                     "Adding Formaldehyde sensor for device %s - HCHO data detected",
                     device_serial,
@@ -1578,7 +1580,7 @@ async def async_setup_entry(  # noqa: C901
                 )
             # Cloud-fetched cleaning history + Dyson's recommended-next-room
             # sensor. Both gated on cloud auth.
-            if coordinator.config_entry.data.get("auth_token"):
+            if get_cloud_auth_token(hass, coordinator.config_entry):
                 for i in range(5):
                     entities.append(DysonLastCleanSensor(coordinator, slot=i))
                 entities.append(DysonRecommendedCleanSensor(coordinator))
@@ -1591,9 +1593,9 @@ async def async_setup_entry(  # noqa: C901
         # MyDyson scheduled events). Only for ec-category devices (air
         # purifiers / heaters / fans with environmental sensing) that have
         # a usable cloud auth token.
-        if any(
-            cat == "ec" for cat in device_category
-        ) and coordinator.config_entry.data.get("auth_token"):
+        if any(cat == "ec" for cat in device_category) and get_cloud_auth_token(
+            hass, coordinator.config_entry
+        ):
             entities.append(DysonOutdoorAQISensor(coordinator))
             entities.append(DysonDailyAirQualitySensor(coordinator))
             entities.append(DysonScheduledEventsSensor(coordinator))

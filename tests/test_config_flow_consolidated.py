@@ -9,6 +9,8 @@ This consolidated module combines all config flow testing including:
 Following pure pytest patterns for Home Assistant integration testing.
 """
 
+import logging
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 
 import pytest
@@ -33,6 +35,7 @@ from custom_components.hass_dyson.const import (
     CONF_MQTT_PREFIX,
     CONF_SERIAL_NUMBER,
 )
+from custom_components.hass_dyson.coordinator import DysonDataUpdateCoordinator
 
 
 @pytest.fixture
@@ -174,9 +177,177 @@ class TestDysonConfigFlowCloudAccount:
             assert result["type"] == FlowResultType.FORM
             assert result["errors"]["base"] == "api_error"
 
+    @pytest.mark.asyncio
+    async def test_cloud_account_does_not_log_email(self, config_flow, caplog):
+        """Test the cloud account step keeps the email out of the logs."""
+        user_input = {
+            "email": "jane.doe@example.com",
+            "country": "US",
+            "language": "en-US",
+        }
+
+        with (
+            caplog.at_level(logging.DEBUG),
+            patch.object(config_flow, "_initiate_otp_with_dyson_api") as mock_otp,
+            patch.object(config_flow, "async_step_verify") as mock_step,
+        ):
+            mock_otp.return_value = ("otp_token", {})
+            mock_step.return_value = {"type": FlowResultType.FORM}
+            await config_flow.async_step_cloud_account(user_input)
+
+        assert "Starting async_step_cloud_account" in caplog.text
+        assert "jane.doe@example.com" not in caplog.text
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("credential", "country", "culture", "login_method", "masked"),
+        [
+            ("jane.doe@example.com", "US", "en-US", "begin_login", "j***@e***.com"),
+            ("+8613800138000", "CN", "zh-CN", "begin_login_mobile", "***"),
+        ],
+    )
+    async def test_initiate_otp_masks_credential(
+        self, config_flow, caplog, credential, country, culture, login_method, masked
+    ):
+        """Test OTP initiation logs a masked email or mobile number."""
+        mock_client = AsyncMock()
+        mock_client.get_user_status = AsyncMock(
+            return_value=MagicMock(
+                account_status=MagicMock(value="active"),
+                authentication_method=MagicMock(value="otp"),
+            )
+        )
+        challenge = MagicMock(challenge_id="challenge-1")
+        setattr(mock_client, login_method, AsyncMock(return_value=challenge))
+        config_flow.hass.async_add_executor_job = AsyncMock(return_value=mock_client)
+
+        with caplog.at_level(logging.DEBUG):
+            challenge_id, errors = await config_flow._initiate_otp_with_dyson_api(
+                credential, country, culture
+            )
+
+        assert challenge_id == "challenge-1"
+        assert errors == {}
+        assert f": {masked}, country: {country}" in caplog.text
+        assert credential not in caplog.text
+
 
 class TestDysonConfigFlowOTPVerification:
     """Test OTP verification step."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("mobile", [False, True])
+    async def test_reauth_recovers_only_enabled_cloud_children(
+        self, config_flow, mobile
+    ):
+        """Either login path saves the token before recovering linked devices."""
+        account = SimpleNamespace(
+            entry_id="account",
+            data={"auth_token": "old-token", "devices": []},
+        )
+        child = SimpleNamespace(
+            entry_id="child",
+            disabled_by=None,
+            data={
+                "parent_entry_id": "account",
+                "serial_number": "TEST-ROBOT",
+                "discovery_method": "cloud",
+                "auth_token": "old-token",
+                "connection_type": "cloud_only",
+            },
+        )
+        disabled = SimpleNamespace(
+            entry_id="disabled",
+            disabled_by="user",
+            data={
+                "parent_entry_id": "account",
+                "serial_number": "DISABLED",
+                "discovery_method": "cloud",
+            },
+        )
+        other = SimpleNamespace(
+            entry_id="other",
+            disabled_by=None,
+            data={"parent_entry_id": "other-account", "discovery_method": "cloud"},
+        )
+        ble = SimpleNamespace(
+            entry_id="ble",
+            disabled_by=None,
+            data={"parent_entry_id": "account", "ble_mac": "00:11:22:33:44:55"},
+        )
+        manual = SimpleNamespace(
+            entry_id="manual",
+            disabled_by=None,
+            data={
+                "parent_entry_id": "account",
+                "serial_number": "MANUAL",
+                "discovery_method": "manual",
+            },
+        )
+        standalone = SimpleNamespace(
+            entry_id="standalone",
+            disabled_by=None,
+            data={"serial_number": "STANDALONE", "discovery_method": "cloud"},
+        )
+        config_flow.hass.config_entries.async_entries.return_value = [
+            account,
+            child,
+            disabled,
+            other,
+            ble,
+            manual,
+            standalone,
+        ]
+        config_flow.hass.config_entries.async_get_entry.return_value = account
+        coordinator = DysonDataUpdateCoordinator.__new__(DysonDataUpdateCoordinator)
+        coordinator.config_entry = child
+        coordinator.hass = config_flow.hass
+        config_flow._reauth_entry = account
+        config_flow._email = "test@example.com"
+        config_flow._challenge_id = "challenge"
+        config_flow._cloud_client = MagicMock()
+        config_flow._cloud_client.auth_token = "new-token"
+        config_flow._cloud_client.account_id = "account-uuid"
+        config_flow._cloud_client.complete_login = AsyncMock()
+        config_flow._cloud_client.complete_login_mobile = AsyncMock()
+        config_flow._cleanup_cloud_client = AsyncMock()
+
+        def update_account(entry, *, data):
+            entry.data = data
+            return {"type": FlowResultType.ABORT, "reason": "reauth_successful"}
+
+        def schedule_reload(entry_id):
+            assert account.data["auth_token"] == "new-token"
+
+        config_flow.async_update_reload_and_abort = MagicMock(
+            side_effect=update_account
+        )
+        config_flow.hass.config_entries.async_schedule_reload.side_effect = (
+            schedule_reload
+        )
+
+        with patch(
+            "custom_components.hass_dyson.coordinator.AsyncDysonClient"
+        ) as device_client:
+            await coordinator._authenticate_cloud_client()
+            assert device_client.call_args.kwargs["auth_token"] == "old-token"
+            if mobile:
+                result = await config_flow.async_step_verify_mobile(
+                    {"verification_code": "123456"}
+                )
+            else:
+                result = await config_flow.async_step_verify(
+                    {"verification_code": "123456", "password": "test-password"}
+                )
+            await coordinator._authenticate_cloud_client()
+            assert device_client.call_args.kwargs["auth_token"] == "new-token"
+
+        assert result["reason"] == "reauth_successful"
+        config_flow.hass.config_entries.async_schedule_reload.assert_called_once_with(
+            "child"
+        )
+        assert child.data["auth_token"] == "old-token"
+        assert child.data["connection_type"] == "cloud_only"
 
     @pytest.mark.asyncio
     async def test_otp_verification_success(self, config_flow):
@@ -192,6 +363,48 @@ class TestDysonConfigFlowOTPVerification:
             mock_step.return_value = {"type": FlowResultType.FORM}
             await config_flow.async_step_verify(user_input)
             mock_step.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_otp_verification_does_not_log_secrets(self, config_flow, caplog):
+        """Test the verify step keeps the password and code out of the logs."""
+        config_flow._email = "test@example.com"
+        config_flow._challenge_id = "test_challenge"
+        config_flow._cloud_client = MagicMock()
+        config_flow._cloud_client.complete_login = AsyncMock()
+
+        user_input = {"verification_code": "918273", "password": "hunter2"}
+
+        with (
+            caplog.at_level(logging.DEBUG),
+            patch.object(config_flow, "async_step_connection") as mock_step,
+        ):
+            mock_step.return_value = {"type": FlowResultType.FORM}
+            await config_flow.async_step_verify(user_input)
+
+        assert "Starting async_step_verify" in caplog.text
+        assert "hunter2" not in caplog.text
+        assert "918273" not in caplog.text
+
+    @pytest.mark.asyncio
+    async def test_mobile_verification_does_not_log_code(self, config_flow, caplog):
+        """Test the mobile verify step keeps the SMS code out of the logs."""
+        config_flow._email = "+8613800138000"
+        config_flow._challenge_id = "test_challenge"
+        config_flow._cloud_client = MagicMock()
+        config_flow._cloud_client.complete_login_mobile = AsyncMock()
+
+        with (
+            caplog.at_level(logging.DEBUG),
+            patch.object(config_flow, "async_step_connection") as mock_step,
+        ):
+            mock_step.return_value = {"type": FlowResultType.FORM}
+            await config_flow.async_step_verify_mobile({"verification_code": "918273"})
+
+        config_flow._cloud_client.complete_login_mobile.assert_awaited_once_with(
+            "test_challenge", "918273", "+8613800138000"
+        )
+        assert "Starting async_step_verify_mobile" in caplog.text
+        assert "918273" not in caplog.text
 
     @pytest.mark.asyncio
     async def test_otp_verification_invalid_code(self, config_flow):
@@ -222,6 +435,33 @@ class TestDysonConfigFlowManualDevice:
         assert result["type"] == FlowResultType.FORM
         assert result["step_id"] == "manual_device"
         assert CONF_SERIAL_NUMBER in result["data_schema"].schema
+
+    @pytest.mark.asyncio
+    async def test_manual_device_does_not_log_credential(self, config_flow, caplog):
+        """Test manual setup keeps the device credential out of the logs."""
+        user_input = {
+            CONF_SERIAL_NUMBER: "TEST123456",
+            CONF_DEVICE_NAME: "Test Device",
+            CONF_CREDENTIAL: "local-mqtt-cred",
+            CONF_MQTT_PREFIX: "test_prefix",
+        }
+
+        with (
+            caplog.at_level(logging.DEBUG),
+            patch(
+                "custom_components.hass_dyson.config_flow._discover_device_via_mdns"
+            ) as mock_mdns,
+            patch(
+                "custom_components.hass_dyson.device_utils.create_manual_device_config"
+            ) as mock_create,
+        ):
+            mock_mdns.return_value = "192.168.1.100"
+            mock_create.return_value = {"serial_number": "TEST123456"}
+            result = await config_flow.async_step_manual_device(user_input)
+
+        assert result["type"] == FlowResultType.CREATE_ENTRY
+        assert "Starting async_step_manual_device" in caplog.text
+        assert "local-mqtt-cred" not in caplog.text
 
     @pytest.mark.asyncio
     async def test_manual_device_mdns_discovery_success(self, config_flow):

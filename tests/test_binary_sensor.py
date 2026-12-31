@@ -32,6 +32,7 @@ from custom_components.hass_dyson.const import (
     DEVICE_CATEGORY_ROBOT,
     DEVICE_CATEGORY_VACUUM,
     DOMAIN,
+    FAULT_TRANSLATIONS,
 )
 
 
@@ -49,9 +50,10 @@ class TestBinarySensorPlatformSetup:
             pure_mock_config_entry.entry_id: pure_mock_coordinator
         }
 
-        # Configure device as EC type with filter capabilities to trigger fault sensors
+        # Configure device as EC type with a reported filter fault code
         pure_mock_coordinator.device_category = DEVICE_CATEGORY_EC
         pure_mock_coordinator.device_capabilities = ["ExtendedAQ", "Filtering"]
+        pure_mock_coordinator.device._faults_data = {"product-warnings": {"fltr": "OK"}}
 
         # Act
         await async_setup_entry(
@@ -74,7 +76,56 @@ class TestBinarySensorPlatformSetup:
 
         # Check fault sensors are included for EC devices
         fault_sensors = [e for e in entities if hasattr(e, "_fault_code")]
-        assert len(fault_sensors) > 0
+        assert [e._fault_code for e in fault_sensors] == ["fltr"]
+
+    @pytest.mark.asyncio
+    async def test_fault_sensors_added_when_codes_arrive(
+        self, pure_mock_hass, pure_mock_config_entry, pure_mock_coordinator
+    ):
+        """Only reported, relevant codes create entities, including late reports."""
+        add_entities = MagicMock()
+        pure_mock_hass.data[DOMAIN] = {
+            pure_mock_config_entry.entry_id: pure_mock_coordinator
+        }
+        pure_mock_coordinator.device_category = [DEVICE_CATEGORY_EC]
+        pure_mock_coordinator.device_capabilities = ["ExtendedAQ"]
+        pure_mock_coordinator.device._faults_data = {}
+
+        await async_setup_entry(pure_mock_hass, pure_mock_config_entry, add_entities)
+
+        assert not any(
+            isinstance(entity, DysonFaultSensor)
+            for entity in add_entities.call_args_list[0].args[0]
+        )
+        listener = pure_mock_coordinator.async_add_listener.call_args.args[0]
+        unsubscribe = pure_mock_coordinator.async_add_listener.return_value
+        pure_mock_config_entry.async_on_unload.assert_any_call(unsubscribe)
+
+        pure_mock_coordinator.device._faults_data = {
+            "product-errors": {"aqs": "FAIL", "brsh": "FAIL"},
+            "product-warnings": {"fltr": "OK"},
+            "module-errors": {"mflr": "OK"},
+            "module-warnings": {"wifi": "OK"},
+            "sys": "OK",
+        }
+        listener()
+        added = add_entities.call_args.args[0]
+        assert {entity._fault_code for entity in added} == {
+            "aqs",
+            "fltr",
+            "mflr",
+            "wifi",
+            "sys",
+        }
+        assert add_entities.call_args.args[1] is True
+        listener()
+        assert add_entities.call_count == 2
+
+        pure_mock_coordinator.device._faults_data["product-errors"]["pwr"] = "OK"
+        listener()
+        assert [entity._fault_code for entity in add_entities.call_args.args[0]] == [
+            "pwr"
+        ]
 
     @pytest.mark.asyncio
     async def test_async_setup_entry_minimal_sensors_for_unsupported_device(
@@ -278,12 +329,34 @@ class TestDysonFaultSensor:
         assert sensor._attr_translation_key == "fault_fltr"
         assert getattr(sensor, "_attr_name", None) is None
 
-    def test_fault_sensor_unknown_code_keeps_fallback_name(self, pure_mock_coordinator):
-        """Codes without a translated name keep the English fallback name."""
+    def test_fault_sensor_humidifier_code_uses_translation(self, pure_mock_coordinator):
+        """Supported codes without friendly names have their own translations."""
         sensor = DysonFaultSensor(pure_mock_coordinator, "cldu", {"FAIL": "x"})
 
-        assert sensor._attr_name == "Fault CLDU"
-        assert getattr(sensor, "_attr_translation_key", None) is None
+        assert sensor._attr_translation_key == "fault_cldu"
+        assert getattr(sensor, "_attr_name", None) is None
+
+    @pytest.mark.parametrize("fault_code", FAULT_TRANSLATIONS)
+    def test_supported_fault_sensor_uses_translation(
+        self, pure_mock_coordinator, fault_code
+    ):
+        """Each supported fault uses its own localized entity name."""
+        sensor = DysonFaultSensor(
+            pure_mock_coordinator, fault_code, FAULT_TRANSLATIONS[fault_code]
+        )
+
+        assert sensor._attr_translation_key == f"fault_{fault_code}"
+        assert getattr(sensor, "_attr_name", None) is None
+
+    def test_fault_sensor_unknown_code_uses_translated_template(
+        self, pure_mock_coordinator
+    ):
+        """Unrecognized codes use a localized template and the uppercase code."""
+        sensor = DysonFaultSensor(pure_mock_coordinator, "xyz", {"FAIL": "x"})
+
+        assert sensor._attr_translation_key == "fault"
+        assert sensor._attr_translation_placeholders == {"fault_code": "XYZ"}
+        assert getattr(sensor, "_attr_name", None) is None
 
     def test_fault_sensor_is_on_true(self, pure_mock_coordinator):
         """Test fault sensor reports True when fault is present."""
@@ -342,12 +415,10 @@ class TestDysonFaultSensor:
         # Mock device with no fault data
         pure_mock_coordinator.device._faults_data = None
 
-        # Act - Test no data case
-        sensor._attr_available = True
-        sensor._attr_is_on = False  # No fault data means no fault
+        with patch.object(sensor, "async_write_ha_state"):
+            sensor._handle_coordinator_update()
 
-        # Assert
-        assert sensor._attr_is_on is False
+        assert sensor.is_on is None
 
 
 class TestFaultCodeUtilities:
@@ -585,12 +656,10 @@ class TestBinarySensorErrorHandling:
         # Mock device with malformed fault data
         pure_mock_coordinator.device._faults_data = "not_a_dict"  # Should be a dict
 
-        # Act - Test malformed data handling
-        sensor._attr_available = True
-        sensor._attr_is_on = False  # Should default to False on error
+        with patch.object(sensor, "async_write_ha_state"):
+            sensor._handle_coordinator_update()
 
-        # Assert - should handle gracefully
-        assert sensor._attr_is_on is False
+        assert sensor.is_on is None
 
     def test_fault_sensor_none_fault_data(self, pure_mock_coordinator):
         """Test fault sensor handles None fault data."""
@@ -605,12 +674,10 @@ class TestBinarySensorErrorHandling:
         # Mock device with None fault data
         pure_mock_coordinator.device._faults_data = None
 
-        # Act - Test None data handling
-        sensor._attr_available = True
-        sensor._attr_is_on = False  # None data means no fault
+        with patch.object(sensor, "async_write_ha_state"):
+            sensor._handle_coordinator_update()
 
-        # Assert - should handle gracefully
-        assert sensor._attr_is_on is False
+        assert sensor.is_on is None
 
 
 class TestBinarySensorIntegration:
@@ -1346,8 +1413,10 @@ def test_fault_sensor_names_are_translated(lang: str) -> None:
     import json
     from pathlib import Path
 
-    from custom_components.hass_dyson.binary_sensor import FAULT_FRIENDLY_NAMES
-    from custom_components.hass_dyson.const import ROBOT_FAULT_SUBSYSTEMS
+    from custom_components.hass_dyson.const import (
+        FAULT_TRANSLATIONS,
+        ROBOT_FAULT_SUBSYSTEMS,
+    )
 
     path = (
         Path(__file__).parent.parent
@@ -1356,11 +1425,12 @@ def test_fault_sensor_names_are_translated(lang: str) -> None:
     binary_sensors = json.loads(path.read_text(encoding="utf-8"))["entity"][
         "binary_sensor"
     ]
-    keys = [f"fault_{code}" for code in FAULT_FRIENDLY_NAMES] + [
+    keys = [f"fault_{code}" for code in FAULT_TRANSLATIONS] + [
         f"robot_fault_{subsystem.lower()}" for subsystem in ROBOT_FAULT_SUBSYSTEMS
     ]
     for key in keys:
         assert binary_sensors[key]["name"], (lang, key)
+    assert "{fault_code}" in binary_sensors["fault"]["name"]
 
 
 def test_fault_sensor_english_names_unchanged() -> None:
@@ -1368,7 +1438,6 @@ def test_fault_sensor_english_names_unchanged() -> None:
     import json
     from pathlib import Path
 
-    from custom_components.hass_dyson.binary_sensor import FAULT_FRIENDLY_NAMES
     from custom_components.hass_dyson.const import ROBOT_FAULT_SUBSYSTEMS
 
     path = (
@@ -1378,8 +1447,9 @@ def test_fault_sensor_english_names_unchanged() -> None:
     binary_sensors = json.loads(path.read_text(encoding="utf-8"))["entity"][
         "binary_sensor"
     ]
-    for code, name in FAULT_FRIENDLY_NAMES.items():
-        assert binary_sensors[f"fault_{code}"]["name"] == f"Fault {name}"
+    assert binary_sensors["fault"]["name"].format(fault_code="XYZ") == "Fault XYZ"
+    assert binary_sensors["fault_cldu"]["name"] == "Fault CLDU"
+    assert binary_sensors["fault_etwd"]["name"] == "Fault ETWD"
     for subsystem, (friendly, _icon) in ROBOT_FAULT_SUBSYSTEMS.items():
         key = f"robot_fault_{subsystem.lower()}"
         assert binary_sensors[key]["name"] == f"Fault {friendly}"

@@ -155,9 +155,13 @@ Monitor formaldehyde levels for comprehensive chemical air quality assessment an
 4. State Class: Measurement
 5. Range: 0-1000 ppb
 6. Icon: mdi:chemical-weapon
-7. Availability: Devices with ExtendedAQ capability (when HCHO data present)
+7. Availability: Devices with ExtendedAQ capability when `hcho` or `hchr` reports a value other than `NONE` at setup; devices with a separate Formaldehyde capability may also provide this sensor
 8. Update Frequency: Real-time with device data updates
-9. MQTT Key: `hcho` in environmental-data
+9. MQTT Keys: `hcho` and `hchr` in environmental-data
+
+`OFF` and `INIT` indicate a sensor may be present, even though no reading is
+available yet. If both fields report `NONE` during setup but a device later
+reports a value, reload the integration to discover the sensor.
 
 #### Health Guidelines
 

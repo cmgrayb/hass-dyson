@@ -120,6 +120,25 @@ def _is_fault_code_for_capability(
     return False
 
 
+def _find_fault_in_data(
+    fault_code: str, fault_data: dict[str, Any]
+) -> tuple[bool, str]:
+    """Find a fault code in the supported CURRENT-FAULTS sections."""
+    for section_name in (
+        "product-errors",
+        "product-warnings",
+        "module-errors",
+        "module-warnings",
+    ):
+        section = fault_data.get(section_name)
+        if isinstance(section, dict) and fault_code in section:
+            return True, section[fault_code]
+
+    if fault_code in fault_data:
+        return True, fault_data[fault_code]
+    return False, ""
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     config_entry: ConfigEntry,
@@ -182,13 +201,37 @@ async def async_setup_entry(
         device_capabilities,
     )
 
-    # Create fault sensors for all fault types that are relevant to this device
-    for fault_code, fault_info in FAULT_TRANSLATIONS.items():
-        if _is_fault_code_relevant(fault_code, device_categories, device_capabilities):
-            entities.append(DysonFaultSensor(coordinator, fault_code, fault_info))
-            _LOGGER.debug("Adding fault sensor for code: %s", fault_code)
-        else:
-            _LOGGER.debug("Skipping fault sensor for irrelevant code: %s", fault_code)
+    added_fault_codes: set[str] = set()
+
+    def _new_fault_sensors() -> list[DysonFaultSensor]:
+        device = coordinator.device
+        fault_data = getattr(device, "_faults_data", None) if device else None
+        if not isinstance(fault_data, dict):
+            return []
+
+        new_entities = []
+        for fault_code, fault_info in FAULT_TRANSLATIONS.items():
+            if (
+                fault_code not in added_fault_codes
+                and _is_fault_code_relevant(
+                    fault_code, device_categories, device_capabilities
+                )
+                and _find_fault_in_data(fault_code, fault_data)[0]
+            ):
+                new_entities.append(
+                    DysonFaultSensor(coordinator, fault_code, fault_info)
+                )
+                added_fault_codes.add(fault_code)
+                _LOGGER.debug("Adding fault sensor for reported code: %s", fault_code)
+        return new_entities
+
+    def _add_new_fault_sensors() -> None:
+        new_entities = _new_fault_sensors()
+        if new_entities:
+            async_add_entities(new_entities, True)
+
+    config_entry.async_on_unload(coordinator.async_add_listener(_add_new_fault_sensors))
+    entities.extend(_new_fault_sensors())
 
     # Robot vacuums additionally report per-subsystem faults (AIRWAYS, LIFT,
     # LOST, ...) in their STATE-CHANGE stream — a separate source from the
@@ -379,26 +422,6 @@ class DysonProductErrorSensor(DysonEntity, BinarySensorEntity):  # type: ignore[
         super()._handle_coordinator_update()
 
 
-# English names of the fault codes that have a translated entity name. Each code
-# needs a matching entity.binary_sensor.fault_<code> entry in every translation file.
-FAULT_FRIENDLY_NAMES: dict[str, str] = {
-    "aqs": "Air Quality Sensor",
-    "fltr": "Filter",
-    "hflr": "HEPA Filter",
-    "cflr": "Carbon Filter",
-    "mflr": "Motor",
-    "temp": "Temperature Sensor",
-    "humi": "Humidity Sensor",
-    "pwr": "Power Supply",
-    "wifi": "WiFi Connection",
-    "sys": "System",
-    "brsh": "Brush",
-    "bin": "Dustbin",
-    "tnke": "Water Level",
-    "tnkp": "Water Tank Status",
-}
-
-
 class DysonFaultSensor(DysonEntity, BinarySensorEntity):  # type: ignore[misc]
     """Representation of a device fault status."""
 
@@ -415,18 +438,13 @@ class DysonFaultSensor(DysonEntity, BinarySensorEntity):  # type: ignore[misc]
         self._fault_code = fault_code
         self._fault_info = fault_info
         self._attr_unique_id = f"{coordinator.serial_number}_fault_{fault_code}"
-        if fault_code in FAULT_FRIENDLY_NAMES:
-            # Name from translations: entity.binary_sensor.fault_<code>
+        if fault_code in FAULT_TRANSLATIONS:
             self._attr_translation_key = f"fault_{fault_code}"
         else:
-            # Codes without a known name keep the untranslated fallback name
-            self._attr_name = f"Fault {self._get_fault_friendly_name()}"
+            self._attr_translation_key = "fault"
+            self._attr_translation_placeholders = {"fault_code": fault_code.upper()}
         self._attr_device_class = BinarySensorDeviceClass.PROBLEM
         self._attr_entity_category = EntityCategory.DIAGNOSTIC
-
-    def _get_fault_friendly_name(self) -> str:
-        """Get a friendly name for the fault code."""
-        return FAULT_FRIENDLY_NAMES.get(self._fault_code, self._fault_code.upper())
 
     def _get_fault_icon(self, is_fault: bool = False) -> str:
         """Get an appropriate icon for the fault type based on state."""
@@ -459,7 +477,7 @@ class DysonFaultSensor(DysonEntity, BinarySensorEntity):  # type: ignore[misc]
     def _handle_coordinator_update(self) -> None:
         """Handle updated data from the coordinator."""
         if not self.coordinator.device:
-            self._attr_is_on = False
+            self._attr_is_on = None
             self._attr_extra_state_attributes = {}
             super()._handle_coordinator_update()
             return
@@ -522,42 +540,25 @@ class DysonFaultSensor(DysonEntity, BinarySensorEntity):  # type: ignore[misc]
                             "status": "OK",
                         }
                 else:
-                    self._attr_is_on = False
+                    self._attr_is_on = None
                     self._attr_extra_state_attributes = {
                         "fault_code": self._fault_code,
                         "status": "No data",
                     }
             else:
-                self._attr_is_on = False
+                self._attr_is_on = None
                 self._attr_extra_state_attributes = {}
 
         except Exception as err:
             _LOGGER.warning("Error updating fault sensor %s: %s", self._fault_code, err)
-            self._attr_is_on = False
+            self._attr_is_on = None
             self._attr_extra_state_attributes = {}
 
         super()._handle_coordinator_update()
 
     def _search_fault_in_data(self, fault_data: dict[str, Any]) -> tuple[bool, str]:
         """Search for fault code in nested fault data structure."""
-        # Search in all fault sections
-        sections_to_search = [
-            "product-errors",
-            "product-warnings",
-            "module-errors",
-            "module-warnings",
-        ]
-
-        for section_name in sections_to_search:
-            section = fault_data.get(section_name, {})
-            if self._fault_code in section:
-                return True, section[self._fault_code]
-
-        # Also check top-level for simple fault structure
-        if self._fault_code in fault_data:
-            return True, fault_data[self._fault_code]
-
-        return False, ""
+        return _find_fault_in_data(self._fault_code, fault_data)
 
     def _get_fault_severity(self, fault_value: str) -> str:
         """Determine fault severity based on fault value."""

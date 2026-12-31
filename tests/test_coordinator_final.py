@@ -978,6 +978,7 @@ class TestDysonDataUpdateCoordinatorCloudSetup:
             mock_config_entry = MagicMock()
             mock_config_entry.data = {CONF_SERIAL_NUMBER: "TEST123456"}
             coordinator.config_entry = mock_config_entry
+            coordinator.hass = MagicMock()
 
             with pytest.raises(UpdateFailed, match="Missing cloud credentials"):
                 await coordinator._authenticate_cloud_client()
@@ -1556,6 +1557,78 @@ class TestDysonDataUpdateCoordinatorDeviceSetup:
 
 class TestDysonDataUpdateCoordinatorCloudAuth:
     """Test cloud authentication methods."""
+
+    @pytest.mark.asyncio
+    async def test_cloud_client_uses_current_parent_token(self, mock_hass):
+        """A reauthenticated account supersedes a stale device token."""
+        parent = SimpleNamespace(data={"auth_token": "new-token"})
+        mock_hass.config_entries.async_get_entry.return_value = parent
+        entry = MagicMock()
+        entry.data = {
+            CONF_SERIAL_NUMBER: "TEST-ROBOT",
+            "parent_entry_id": "account",
+            "auth_token": "old-token",
+        }
+        with patch(
+            "custom_components.hass_dyson.coordinator.DataUpdateCoordinator.__init__"
+        ):
+            coordinator = DysonDataUpdateCoordinator(mock_hass, entry)
+        coordinator.hass = mock_hass
+        coordinator.config_entry = entry
+
+        with patch(
+            "custom_components.hass_dyson.coordinator.AsyncDysonClient"
+        ) as client:
+            await coordinator._authenticate_cloud_client()
+
+        mock_hass.config_entries.async_get_entry.assert_called_once_with("account")
+        assert client.call_args.kwargs["auth_token"] == "new-token"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("parent_id", "parent_data", "device_token", "expected_token"),
+        [
+            ("account", {"auth_token": "new-token"}, None, "new-token"),
+            ("account", None, "device-token", "device-token"),
+            (None, None, "device-token", "device-token"),
+            ("account", {}, "stale-token", None),
+        ],
+    )
+    async def test_cloud_client_availability_uses_effective_token(
+        self, mock_hass, parent_id, parent_data, device_token, expected_token
+    ):
+        """REST calls use the owning account and preserve standalone behavior."""
+        mock_hass.config_entries.async_get_entry.return_value = (
+            SimpleNamespace(data=parent_data) if parent_data is not None else None
+        )
+        entry = MagicMock()
+        entry.data = {
+            CONF_SERIAL_NUMBER: "TEST-ROBOT",
+            "parent_entry_id": parent_id,
+            "auth_token": device_token,
+        }
+        with patch(
+            "custom_components.hass_dyson.coordinator.DataUpdateCoordinator.__init__"
+        ):
+            coordinator = DysonDataUpdateCoordinator(mock_hass, entry)
+        coordinator.hass = mock_hass
+        coordinator.config_entry = entry
+        client = MagicMock()
+        client.close = AsyncMock()
+
+        with patch(
+            "custom_components.hass_dyson.coordinator.AsyncDysonClient",
+            return_value=client,
+        ) as client_class:
+            async with coordinator.async_cloud_client() as result:
+                assert result is (client if expected_token else None)
+
+        if expected_token:
+            assert client_class.call_args.kwargs["auth_token"] == expected_token
+            client.close.assert_awaited_once()
+        else:
+            client_class.assert_not_called()
+            client.close.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_authenticate_cloud_client_with_auth_token(

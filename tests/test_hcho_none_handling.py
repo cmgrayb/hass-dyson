@@ -1,8 +1,15 @@
 """Test cases for HCHO sensor handling of 'NONE' values - Bug fix for issue reported with model 438E."""
 
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
-from custom_components.hass_dyson.sensor import DysonFormaldehydeSensor
+import pytest
+from homeassistant.core import HomeAssistant
+
+from custom_components.hass_dyson.const import DOMAIN
+from custom_components.hass_dyson.sensor import (
+    DysonFormaldehydeSensor,
+    async_setup_entry,
+)
 
 
 class TestHCHONoneValueHandling:
@@ -71,75 +78,44 @@ class TestHCHONoneValueHandling:
         # Should fall back to hcho value: 3 raw -> 0.003 mg/m³
         assert sensor._attr_native_value == 0.003
 
-    def test_sensor_creation_skips_when_all_hcho_values_none(self):
-        """Test that formaldehyde sensor is not created when all HCHO values are 'NONE'.
-
-        This prevents sensor creation that would only show as 'Unknown' in UI.
-        Based on user report from Dyson 438E model.
-        """
-        # Arrange - environmental data with ExtendedAQ capability but HCHO unavailable
-        env_data = {
-            "pm25": "0004",  # PM2.5 present - indicates ExtendedAQ capability
-            "pm10": "0002",  # PM10 present
-            "hcho": "NONE",  # HCHO sensor unavailable
-            "hchr": "NONE",  # HCHR sensor unavailable
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("hcho_data", "expected"),
+        [
+            ({"hcho": "NONE", "hchr": "NONE"}, False),
+            ({"hcho": "NONE"}, False),
+            ({"hchr": "NONE"}, False),
+            ({}, False),
+            ({"hcho": None, "hchr": ""}, False),
+            ({"hcho": "NONE", "hchr": "0005"}, True),
+            ({"hcho": "0003", "hchr": "NONE"}, True),
+            ({"hcho": "0003", "hchr": "0005"}, True),
+            ({"hcho": "OFF", "hchr": "NONE"}, True),
+            ({"hcho": "NONE", "hchr": "INIT"}, True),
+            ({"hchr": "0"}, True),
+        ],
+    )
+    async def test_sensor_creation_uses_reported_hcho_values(self, hcho_data, expected):
+        """Create the sensor only when at least one HCHO field is not NONE."""
+        hass = MagicMock(spec=HomeAssistant)
+        config_entry = MagicMock()
+        config_entry.entry_id = "test_entry"
+        coordinator = MagicMock()
+        coordinator.device_capabilities = ["ExtendedAQ"]
+        coordinator.device_category = ["ec"]
+        coordinator.serial_number = "TEST-001"
+        coordinator.config_entry.data = {}
+        coordinator.data = {
+            "environmental-data": {"pm25": "0004", "pm10": "0002", **hcho_data}
         }
+        hass.data = {DOMAIN: {config_entry.entry_id: coordinator}}
+        add_entities = MagicMock()
 
-        # Act - replicate sensor creation logic from async_setup_entry
-        hchr_val = env_data.get("hchr")
-        hcho_val = env_data.get("hcho")
-        should_create_sensor = (hchr_val and hchr_val != "NONE") or (
-            hcho_val and hcho_val != "NONE"
-        )
-
-        # Assert
-        assert not should_create_sensor, (
-            "Sensor should not be created when all HCHO values are 'NONE'"
-        )
-
-    def test_sensor_creation_allows_when_any_hcho_value_valid(self):
-        """Test that formaldehyde sensor is created when at least one HCHO value is valid."""
-        # Test case 1: hchr valid, hcho NONE
-        env_data = {
-            "pm25": "0004",
-            "pm10": "0002",
-            "hcho": "NONE",
-            "hchr": "0005",  # Valid value
-        }
-
-        hchr_val = env_data.get("hchr")
-        hcho_val = env_data.get("hcho")
-        should_create_sensor = (hchr_val and hchr_val != "NONE") or (
-            hcho_val and hcho_val != "NONE"
-        )
-
-        assert should_create_sensor, (
-            "Sensor should be created when hchr has valid value"
-        )
-
-        # Test case 2: hcho valid, hchr NONE
-        env_data["hcho"] = "0003"  # Valid value
-        env_data["hchr"] = "NONE"
-
-        hchr_val = env_data.get("hchr")
-        hcho_val = env_data.get("hcho")
-        should_create_sensor = (hchr_val and hchr_val != "NONE") or (
-            hcho_val and hcho_val != "NONE"
-        )
-
-        assert should_create_sensor, (
-            "Sensor should be created when hcho has valid value"
-        )
-
-        # Test case 3: both valid
-        env_data["hchr"] = "0008"  # Valid value
-
-        hchr_val = env_data.get("hchr")
-        hcho_val = env_data.get("hcho")
-        should_create_sensor = (hchr_val and hchr_val != "NONE") or (
-            hcho_val and hcho_val != "NONE"
-        )
-
-        assert should_create_sensor, (
-            "Sensor should be created when both values are valid"
+        assert await async_setup_entry(hass, config_entry, add_entities) is True
+        add_entities.assert_called_once()
+        entities = add_entities.call_args.args[0]
+        assert any(type(entity).__name__ == "DysonPM25Sensor" for entity in entities)
+        assert (
+            any(isinstance(entity, DysonFormaldehydeSensor) for entity in entities)
+            is expected
         )

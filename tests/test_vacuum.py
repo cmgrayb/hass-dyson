@@ -655,6 +655,17 @@ class TestCleanArea:
         assert VacuumEntityFeature.CLEAN_AREA in entity._attr_supported_features
         assert entity._has_zone_support is True
 
+    def test_clean_area_feature_uses_parent_token(self, mock_coordinator_robot):
+        """Cloud features work even when only the parent has a current token."""
+        mock_coordinator_robot.config_entry.data = {"parent_entry_id": "account"}
+        parent = MagicMock()
+        parent.data = {"auth_token": "new-token"}
+        mock_coordinator_robot.hass.config_entries.async_get_entry.return_value = parent
+
+        entity = DysonVacuumEntity(mock_coordinator_robot)
+
+        assert VacuumEntityFeature.CLEAN_AREA in entity._attr_supported_features
+
     def test_clean_area_feature_not_set_without_auth_token(
         self, mock_coordinator_robot
     ):

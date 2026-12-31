@@ -2,6 +2,13 @@
 
 ## Cloud Accounts
 
+### Expired or invalid authentication token
+
+Open the Dyson account entry's **Configure** menu and select
+**Re-authenticate Dyson Account**. After you complete sign-in, enabled linked
+cloud devices are reloaded automatically using the account's new credentials.
+Your device connection settings are preserved.
+
 ### "Failed to find account {email} on {api_fqdn}"
 
 The integration could not locate your account on the Dyson API endpoint determined by your country/region.

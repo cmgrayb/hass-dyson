@@ -58,7 +58,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import DEVICE_CATEGORY_ROBOT, DOMAIN, ROBOT_MSG_MAP_MANIFEST_UPDATED
 from .coordinator import DysonDataUpdateCoordinator, TTLCache
-from .device_utils import uses_jdm_commands
+from .device_utils import get_cloud_auth_token, uses_jdm_commands
 from .entity import DysonEntity
 from .spot_scrub import IDLE_STATES
 from .spot_scrub_coverage import (
@@ -105,7 +105,7 @@ async def async_setup_entry(
     is_robot = any(
         cat == DEVICE_CATEGORY_ROBOT for cat in (coordinator.device_category or [])
     )
-    has_token = bool(coordinator.config_entry.data.get("auth_token"))
+    has_token = bool(get_cloud_auth_token(hass, coordinator.config_entry))
     if not (is_robot and has_token):
         return
 
