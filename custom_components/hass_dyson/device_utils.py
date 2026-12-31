@@ -742,3 +742,16 @@ def humidifier_target_humidity(product_state: dict[str, Any]) -> int | None:
         if value > 0:
             return value
     return None
+
+
+def humidifier_current_humidity(environmental_data: dict[str, Any]) -> int | None:
+    """Return the measured humidity in percent.
+
+    Humidifier models report it as hact in the environmental data, like the other
+    models with a humidity sensor. Returns None when there is no valid reading.
+    """
+    try:
+        value = int(environmental_data.get("hact", "0000"))
+    except ValueError, TypeError:
+        return None
+    return value if 0 < value <= 100 else None

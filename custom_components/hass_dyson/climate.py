@@ -26,7 +26,7 @@ from .const import (
     units_to_decikelvin,
 )
 from .coordinator import DysonDataUpdateCoordinator
-from .device_utils import humidifier_target_humidity
+from .device_utils import humidifier_current_humidity, humidifier_target_humidity
 from .entity import DysonEntity
 from .repairs import async_watch_temperature_unit
 
@@ -258,17 +258,9 @@ class DysonClimateEntity(DysonEntity, ClimateEntity):  # type: ignore[misc]
             )
 
         # Fallback to direct device data if humidifier entity not available yet
-        current_humidity = self.coordinator.device.get_state_value(
-            device_data, "humi", "0000"
+        self._attr_current_humidity = humidifier_current_humidity(
+            self.coordinator.data.get("environmental-data", {})
         )
-        try:
-            humidity_percent = int(current_humidity)
-            if current_humidity != "0000" and humidity_percent > 0:
-                self._attr_current_humidity = humidity_percent
-            else:
-                self._attr_current_humidity = None
-        except ValueError, TypeError:
-            self._attr_current_humidity = None
 
         # Same target as the humidifier entity: rect in auto mode, humt otherwise
         target_humidity = humidifier_target_humidity(device_data)
@@ -707,7 +699,7 @@ class DysonClimateEntity(DysonEntity, ClimateEntity):  # type: ignore[misc]
                 product_state, "haut", "OFF"
             )
             current_humidity = self.coordinator.device.get_state_value(
-                product_state, "humi", "0000"
+                self.coordinator.data.get("environmental-data", {}), "hact", "0000"
             )
 
             attributes["humidity_enabled"] = humidity_enabled  # type: ignore[assignment]
